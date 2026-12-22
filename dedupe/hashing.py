@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from itertools import chain
 from typing import List, Tuple
 
 import cv2
@@ -95,36 +96,59 @@ def longest_time_run(times: list[float], hop_s: float, *, gap_mult: float = 1.5)
     return longest + hop_s
 
 
-def build_audio_lsh(seq: list[tuple[float, int]], total_bits: int, chunks: int) -> tuple[list[dict[int, list[int]]], int]:
-    chunk_size = math.ceil(total_bits / chunks)
-    mask = (1 << chunk_size) - 1
+def build_audio_lsh(
+    seq: list[tuple[float, int]], total_bits: int, chunks: int
+) -> tuple[list[dict[int, list[int]]], list[tuple[int, int]]]:
+    """Index seq by each chunk of the hash. Returns (tables, (shift, mask) per table)."""
+    # Spread the bits evenly: a short last chunk (1 bit for 31 bits in 7) buckets half of everything.
+    width, extra = divmod(total_bits, chunks)
+    layout: list[tuple[int, int]] = []
+    shift = 0
+    for c in range(chunks):
+        bits = width + (c < extra)
+        layout.append((shift, (1 << bits) - 1))
+        shift += bits
     tables: list[dict[int, list[int]]] = [dict() for _ in range(chunks)]
     for idx, (_t, h) in enumerate(seq):
-        for c in range(chunks):
-            val = (h >> (c * chunk_size)) & mask
-            bucket = tables[c].setdefault(val, [])
-            bucket.append(idx)
-    return tables, chunk_size
+        for table, (shift, mask) in zip(tables, layout):
+            table.setdefault((h >> shift) & mask, []).append(idx)
+    return tables, layout
+
+
+def _most_shared(shared: np.ndarray, count: int) -> list[int]:
+    """
+    The count indices found in the most buckets (shared[i] is how many hold i), so
+    near-identical hashes are never the ones dropped. The last, tied group is
+    sampled evenly along the sequence.
+    """
+    at_level = np.bincount(shared)
+    level = len(at_level) - 1
+    taken = 0
+    while level > 1 and taken + at_level[level] < count:
+        taken += at_level[level]
+        level -= 1
+    chosen = shared > level
+    tied = np.flatnonzero(shared == level)
+    need = count - int(taken)
+    chosen[tied[np.arange(need) * len(tied) // need]] = True
+    return np.flatnonzero(chosen).tolist()
 
 
 def collect_lsh_candidates(
     *,
     hash_value: int,
     tables: list[dict[int, list[int]]],
-    chunk_size: int,
-    chunks: int,
+    layout: list[tuple[int, int]],
     max_candidates_per_frame: int | None,
 ) -> list[int]:
     """
     Collect candidate indices from LSH buckets with bounded memory.
     For very hot buckets, sample deterministically instead of materializing giant unions.
     """
-    mask = (1 << chunk_size) - 1
     bucket_lists: list[list[int]] = []
     total_bucket_items = 0
-    for c in range(chunks):
-        val = (hash_value >> (c * chunk_size)) & mask
-        bucket = tables[c].get(val)
+    for table, (shift, mask) in zip(tables, layout):
+        bucket = table.get((hash_value >> shift) & mask)
         if not bucket:
             continue
         bucket_lists.append(bucket)
@@ -140,16 +164,16 @@ def collect_lsh_candidates(
             candidates.update(bucket)
         return list(candidates)
 
-    # Small enough: build exact union, then downsample if needed.
+    # Small enough: count every candidate exactly, and keep the best if there are too many.
     if total_bucket_items <= max(20_000, max_cands * 20):
+        if total_bucket_items > max_cands:
+            shared = np.bincount(np.fromiter(chain.from_iterable(bucket_lists), np.intp, total_bucket_items))
+            if np.count_nonzero(shared) > max_cands:
+                return _most_shared(shared, max_cands)
         candidates_exact: set[int] = set()
         for bucket in bucket_lists:
             candidates_exact.update(bucket)
-        if len(candidates_exact) <= max_cands:
-            return list(candidates_exact)
-        cand_list = sorted(candidates_exact)
-        step = max(1, len(cand_list) // max_cands)
-        return cand_list[::step][:max_cands]
+        return list(candidates_exact)
 
     # Hot-bucket path: deterministic sampling without giant unions.
     picked: set[int] = set()
@@ -204,13 +228,12 @@ def iter_hash_matches(
                 if hd <= hamming_thresh:
                     yield t_a, t_b, hd
         return
-    tables, chunk_size = build_audio_lsh(seq_b, total_bits, lsh_chunks)
+    tables, layout = build_audio_lsh(seq_b, total_bits, lsh_chunks)
     for i, (t_a, h_a) in enumerate(seq_a):
         for j in collect_lsh_candidates(
             hash_value=h_a,
             tables=tables,
-            chunk_size=chunk_size,
-            chunks=lsh_chunks,
+            layout=layout,
             max_candidates_per_frame=max_candidates_per_frame,
         ):
             if later_only and j <= i:

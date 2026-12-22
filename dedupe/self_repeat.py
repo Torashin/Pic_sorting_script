@@ -180,15 +180,14 @@ def detect_edge_repeat_segments_by_similarity(
         if len(earlier) < min_points or len(later) < min_points:
             continue
 
-        tables, chunk_size = build_audio_lsh(earlier, total_bits, lsh_chunks)
+        tables, layout = build_audio_lsh(earlier, total_bits, lsh_chunks)
         matched_times: list[float] = []
         for t_later, h_later in later:
             hit = False
             for j in collect_lsh_candidates(
                 hash_value=h_later,
                 tables=tables,
-                chunk_size=chunk_size,
-                chunks=lsh_chunks,
+                layout=layout,
                 max_candidates_per_frame=max_candidates_per_frame,
             ):
                 if hamming_int(h_later, earlier[j][1]) <= int(hamming_thresh):
