@@ -87,8 +87,7 @@ class VideoFolders(unittest.TestCase):
         options.setdefault("export_report", False)
         patches = [patch(f"dedupe.{module}.VideoHashStore", lambda: store)
                    for module in ("audio_mode", "timeline_mode", "visual_mode")]
-        patches += [patch(f"dedupe.{module}.ffprobe_duration_seconds", lambda _path: 600.0)
-                    for module in ("audio_mode", "timeline_mode")]
+        patches.append(patch("dedupe.fingerprints.ffprobe_duration_seconds", lambda _path: 600.0))
         patches.append(patch("cv2.VideoCapture", _Capture))
         with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()):
             for item in patches:

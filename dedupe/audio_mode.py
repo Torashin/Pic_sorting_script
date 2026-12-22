@@ -4,17 +4,16 @@ from __future__ import annotations
 
 import os
 import time
-from collections import Counter
 
 import pandas as pd
 
-from audio_processing import ffprobe_duration_seconds
 from dedupe.cpu import auto_worker_count
+from dedupe.fingerprints import load_entries, media_entry, pair_cells
 from dedupe.hash_store import VideoHashStore
 from dedupe.hashing import filter_hash_seq
 from dedupe.pair_eval import iter_pair_results
 from dedupe.pairs import build_pairs
-from dedupe.progress import eta_text, miss_reason, percent, print_cache_plan, reasons_text
+from dedupe.progress import eta_text, percent
 from dedupe.scan_config import AudioConfig, ScanRun
 from dedupe.scan_report import Sheet, write_report
 from dedupe.settings import (
@@ -22,7 +21,6 @@ from dedupe.settings import (
     AUDIO_N_BANDS,
     AUDIO_PAIR_WORKERS,
     AUDIO_PAIR_WORKERS_AUTO_MAX,
-    CACHE_AUTOSAVE_SECONDS,
 )
 
 COLUMNS = [
@@ -43,14 +41,6 @@ def _resolve_workers(cfg: AudioConfig) -> int:
 
 
 def _load_entry(path: str, fid: int, audio_data: list, cfg: AudioConfig, low_info: list) -> dict:
-    try:
-        duration = float(ffprobe_duration_seconds(path))
-    except Exception:
-        duration = 0.0
-    try:
-        size = os.path.getsize(path)
-    except Exception:
-        size = 0
     seq = filter_hash_seq(
         audio_data,
         min_bitcount=cfg.min_bitcount,
@@ -62,66 +52,35 @@ def _load_entry(path: str, fid: int, audio_data: list, cfg: AudioConfig, low_inf
     if seq and (len(seq) < cfg.min_filtered_frames or unique_ratio < cfg.min_unique_ratio):
         low_info.append([path, len(seq), round(unique_ratio, 3)])
         seq = []
-    return {
-        "path": path,
-        "fid": fid,
-        "duration": duration,
-        "size": size,
-        "seq": seq,
-        "seq_len": len(seq),
-        "hash_set": hash_set,
-        "audio_unique_ratio": unique_ratio,
-    }
+    return {**media_entry(path, fid, seq), "hash_set": hash_set, "audio_unique_ratio": unique_ratio}
 
 
 def _load_entries(run: ScanRun, cfg: AudioConfig, debug_paths: set[str]):
     """Return (entries, files without audio, low-information files)."""
     vhs = VideoHashStore()
-    entries: list[dict] = []
     no_audio: list[list] = []
     low_info: list[list] = []
-    total = len(run.tasks)
-    print(f"[stage] inspecting audio cache for {total} file(s)", flush=True)
-    to_compute = print_cache_plan(
-        "audio",
-        [path for path, _fid in run.tasks],
-        lambda path: vhs.inspect_audio_fingerprint_cache(path, rms_thresh_db=cfg.rms_thresh_db),
-    )
-    print(f"[stage] loading metadata + audio fingerprints for {total} file(s) ({to_compute} to compute)", flush=True)
-    tick = max(1, total // 10)
-    t0 = last_status_t = time.time()
-    next_save_t = t0 + float(CACHE_AUTOSAVE_SECONDS)
-    hits = 0
-    reasons: Counter = Counter()
-    for done, (path, fid) in enumerate(run.tasks, 1):
-        try:
-            audio = vhs.get_audio_fingerprint(path, rms_thresh_db=cfg.rms_thresh_db)
-        except (RuntimeError, OSError) as e:
-            run.skip_file(path, e)
-            continue
-        if audio.get("cache_hit"):
-            hits += 1
-        else:
-            reasons[miss_reason(audio)] += 1
-        if not audio["data"]:
-            no_audio.append([path])
-        entries.append(_load_entry(path, fid, audio["data"], cfg, low_info))
-        now = time.time()
-        if done % tick == 0 or done == total or (now - last_status_t) >= 10.0:
-            print(f"[progress] audio fingerprints {done}/{total} ({percent(done, total)}%) - "
-                  f"{eta_text(done, total, now - t0)}", flush=True)
-            last_status_t = now
-        if now >= next_save_t:
-            vhs.save_if_dirty()
-            next_save_t = now + float(CACHE_AUTOSAVE_SECONDS)
-        if os.path.normpath(path) in debug_paths and not entries[-1]["seq"]:
-            print(f"[audio-debug] Empty audio fingerprints for {path}", flush=True)
 
-    print(f"[audio-cache] actual: hits={hits}, rebuilt={len(entries) - hits}", flush=True)
-    if reasons:
-        print(f"[audio-cache] rebuild reasons: {reasons_text(reasons)}", flush=True)
-    # Persist rebuilt fingerprints before the long pair-evaluation stage.
-    vhs.save_if_dirty()
+    def read(path):
+        audio = vhs.get_audio_fingerprint(path, rms_thresh_db=cfg.rms_thresh_db)
+        return audio, audio["data"]
+
+    def build(path, fid, audio_data):
+        if not audio_data:
+            no_audio.append([path])
+        entry = _load_entry(path, fid, audio_data, cfg, low_info)
+        if os.path.normpath(path) in debug_paths and not entry["seq"]:
+            print(f"[audio-debug] Empty audio fingerprints for {path}", flush=True)
+        return entry
+
+    entries = load_entries(
+        run,
+        "audio",
+        vhs=vhs,
+        inspect=lambda path: vhs.inspect_audio_fingerprint_cache(path, rms_thresh_db=cfg.rms_thresh_db),
+        read=read,
+        build=build,
+    )
     if low_info:
         print(f"[audio] {len(low_info)} file(s) skipped due to low-information fingerprints.", flush=True)
     return entries, no_audio, low_info
@@ -129,12 +88,7 @@ def _load_entries(run: ScanRun, cfg: AudioConfig, debug_paths: set[str]):
 
 def _row(a: dict, b: dict, offset_s: float | None, votes: int, overlap_s: float) -> dict:
     return {
-        "file_a": a["path"],
-        "file_b": b["path"],
-        "duration_a (s)": round(a["duration"], 1),
-        "duration_b (s)": round(b["duration"], 1),
-        "size_a (MB)": round(a["size"] / (1024 * 1024), 2),
-        "size_b (MB)": round(b["size"] / (1024 * 1024), 2),
+        **pair_cells(a, b),
         "audio_offset_s": round(float(offset_s or 0.0), 1),
         "audio_votes": int(votes),
         "audio_overlap_s": round(float(overlap_s), 1),

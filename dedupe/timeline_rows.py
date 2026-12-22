@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 
+from dedupe.fingerprints import pair_cells
 from dedupe.scan_config import TimelineConfig
 from dedupe.settings import (
     TIMELINE_POSTFIT_ENABLE,
@@ -122,12 +123,7 @@ class TimelineScorer:
             votes_final = max(votes_final, int(details.get("votes_strict", 0) or 0))
 
         return {
-            "file_a": a["path"],
-            "file_b": b["path"],
-            "duration_a (s)": round(a["duration"], 1),
-            "duration_b (s)": round(b["duration"], 1),
-            "size_a (MB)": round(a["size"] / (1024 * 1024), 2),
-            "size_b (MB)": round(b["size"] / (1024 * 1024), 2),
+            **pair_cells(a, b),
             "timeline_offset_s": round(offset_final, 1),
             "timeline_votes": int(votes_final),
             "timeline_overlap_s": round(float(overlap_final), 1),
