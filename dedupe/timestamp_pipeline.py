@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import subprocess
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -266,14 +267,23 @@ class TimestampPipeline:
         batch: list = []
         io_t0 = time.time()
         waited = 0.0
-        for t_s, frame_bgr in stream_bgr_frames_ffmpeg(
+        frames = stream_bgr_frames_ffmpeg(
             path,
             start_s,
             duration_s,
             fps=fps,
             w=self.settings.frame_w,
             h=self.settings.frame_h,
-        ):
+        )
+        while True:
+            try:
+                item = next(frames, None)
+            except (RuntimeError, subprocess.TimeoutExpired) as e:
+                self._mark_failed(path, f"video read failed: {e}")
+                break
+            if item is None:
+                break
+            t_s, frame_bgr = item
             key = int(round(float(t_s) * 10.0))
             if key in st.queued_keys:
                 continue
@@ -288,6 +298,7 @@ class TimestampPipeline:
                 waited += max(0.0, time.time() - wait_t0)
             if limit_new_frames is not None and len(st.queued_keys) - queued_before >= limit_new_frames:
                 break
+        frames.close()
         if batch:
             self._submit(path, stage, batch)
         stats = self.stats[stage]
@@ -323,7 +334,7 @@ class TimestampPipeline:
             try:
                 rows, elapsed_s = fut.result()
             except Exception as e:
-                print(f"[warn] timestamp OCR batch failed ({Path(path).name}): {e}", flush=True)
+                self._mark_failed(path, f"OCR batch failed: {e}")
                 rows, elapsed_s = [], 0.0
             st = self.states[path]
             st.merge(stage, rows)
@@ -335,10 +346,16 @@ class TimestampPipeline:
         self._heartbeat()
         self._autosave()
 
+    def _mark_failed(self, path: str, reason: str) -> None:
+        st = self.states[path]
+        if not st.failed:
+            st.failed = True
+            print(f"[warn] timestamp scan not cached ({Path(path).name}): {reason}", flush=True)
+
     def _commit_if_complete(self, path: str, stage: str) -> None:
         st = self.states[path]
         progress = st.stages[stage]
-        if not st.ready_for_io or progress.committed or not progress.complete:
+        if not st.ready_for_io or not st.cacheable or progress.committed or not progress.complete:
             return
         progress.committed = True
         self._put(path, st.build_data())
@@ -387,8 +404,10 @@ class TimestampPipeline:
     def _finalize(self) -> list[dict]:
         rows = []
         for path, fid in self.order:
-            data = self.states[path].build_data()
-            self._put(path, data)
+            st = self.states[path]
+            data = st.build_data()
+            if st.cacheable:
+                self._put(path, data)
             rows.append(timestamp_scan_row_from_data(path, fid, data))
             self.progress.file_done()
             self._autosave()

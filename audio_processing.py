@@ -24,19 +24,25 @@ import numpy as np
 # FFmpeg helpers
 # -------------------------
 
-def _run_ffmpeg(cmd: list[str]) -> tuple[int, bytes, bytes]:
+def _run_ffmpeg(cmd: list[str], timeout_s: float = 3600.0) -> tuple[int, bytes, bytes]:
     try:
         proc = subprocess.run(
             cmd,
             check=False,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
+            timeout=timeout_s,
         )
         return proc.returncode, proc.stdout, proc.stderr
-    except FileNotFoundError:
+    except FileNotFoundError as e:
         raise RuntimeError(
             "FFmpeg not found. Install it and ensure 'ffmpeg' is on your PATH."
-        )
+        ) from e
+    except subprocess.TimeoutExpired as e:
+        raise RuntimeError(f"{cmd[0]} gave no result within {timeout_s:.0f} s") from e
+
+
+PROBE_TIMEOUT_S = 120.0
 
 
 def ffprobe_duration_seconds(filepath: str) -> float:
@@ -48,7 +54,7 @@ def ffprobe_duration_seconds(filepath: str) -> float:
         "-of", "default=noprint_wrappers=1:nokey=1",
         filepath,
     ]
-    code, out, err = _run_ffmpeg(cmd)
+    code, out, err = _run_ffmpeg(cmd, PROBE_TIMEOUT_S)
     if code != 0:
         cmd = [
             "ffprobe", "-hide_banner",
@@ -56,13 +62,13 @@ def ffprobe_duration_seconds(filepath: str) -> float:
             "-of", "default=noprint_wrappers=1:nokey=1",
             filepath,
         ]
-        code, out, err = _run_ffmpeg(cmd)
+        code, out, err = _run_ffmpeg(cmd, PROBE_TIMEOUT_S)
     if code != 0:
         raise RuntimeError("ffprobe failed to read duration:\n" + err.decode("utf-8", "ignore"))
     try:
         return float(out.decode("utf-8", "ignore").strip())
-    except ValueError:
-        raise RuntimeError("Could not parse duration from ffprobe.")
+    except ValueError as e:
+        raise RuntimeError("Could not parse duration from ffprobe.") from e
 
 
 def ffprobe_audio_stream_index(filepath: str) -> int | None:
@@ -73,9 +79,9 @@ def ffprobe_audio_stream_index(filepath: str) -> int | None:
         "-of", "default=noprint_wrappers=1:nokey=1",
         filepath,
     ]
-    code, out, _err = _run_ffmpeg(cmd)
+    code, out, err = _run_ffmpeg(cmd, PROBE_TIMEOUT_S)
     if code != 0:
-        return None
+        raise RuntimeError("ffprobe failed to list audio streams:\n" + err.decode("utf-8", "ignore"))
     text = out.decode("utf-8", "ignore").strip()
     if not text:
         return None
@@ -127,6 +133,8 @@ def detect_head_tail_silence_ffmpeg(
     """
     Use FFmpeg 'silencedetect' to find silence only in the head and tail windows.
 
+    A file with no audio stream has no silences. A failed decode raises RuntimeError.
+
     Returns:
         {
           'duration_s': float,
@@ -139,6 +147,15 @@ def detect_head_tail_silence_ffmpeg(
     duration = ffprobe_duration_seconds(filepath)
     head_end = min(head_scan_s, duration)
     tail_start = max(0.0, duration - tail_scan_s)
+    result = {
+        "duration_s": round(duration, 1),
+        "head_window": (0.0, round(head_end, 1)),
+        "tail_window": (round(tail_start, 1), round(duration, 1)),
+        "head_silences": [],
+        "tail_silences": [],
+    }
+    if ffprobe_audio_stream_index(filepath) is None:
+        return result
 
     # Build common filter: optional downmix, then silencedetect
     # Note: keep verbosity high enough ('-v info') so silencedetect messages are emitted.
@@ -173,13 +190,9 @@ def detect_head_tail_silence_ffmpeg(
         raise RuntimeError("FFmpeg silencedetect (tail) failed:\n" + err_t.decode("utf-8", "ignore"))
     tail_regions = _parse_silencedetect(err_t.decode("utf-8", "ignore"), t0_offset=tail_start)
 
-    return {
-        "duration_s": round(duration, 1),
-        "head_window": (round(0.0, 1), round(head_end, 1)),
-        "tail_window": (round(tail_start, 1), round(duration, 1)),
-        "head_silences": head_regions,
-        "tail_silences": tail_regions,
-    }
+    result["head_silences"] = head_regions
+    result["tail_silences"] = tail_regions
+    return result
 
 
 def merge_close_regions(
@@ -246,11 +259,11 @@ def compute_audio_fingerprints(
     """
     Compute coarse audio hashes across the full clip for offset voting.
     Returns [(time_s, hash_int), ...].
+    A file with no audio stream gives []. A failed decode raises RuntimeError.
     """
-    try:
-        y, sr = read_audio_ffmpeg_pcm(filepath, target_sr=target_sr)
-    except RuntimeError:
+    if ffprobe_audio_stream_index(filepath) is None:
         return []
+    y, sr = read_audio_ffmpeg_pcm(filepath, target_sr=target_sr)
     win = max(1, int(round(win_s * sr)))
     hop = max(1, int(round(hop_s * sr)))
     if y.size < win:

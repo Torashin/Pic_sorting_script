@@ -24,7 +24,7 @@ MONTHS = {
 def winrt_ocr_text(image_path: str) -> str:
     """
     OCR via built-in Windows Runtime OCR engine.
-    Returns empty string on failure.
+    Returns "" when the image has no text; raises RuntimeError when OCR itself fails.
     """
     ps_path = image_path.replace("'", "''")
     ps = f"""
@@ -53,28 +53,27 @@ $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Wind
 $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
 $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
 $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+if ($null -eq $engine) {{ throw 'No OCR language is installed' }}
 $result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
 Write-Output $result.Text
 """
-    try:
-        out = subprocess.run(
-            ["powershell", "-NoProfile", "-Command", ps],
-            capture_output=True,
-            text=False,
-            check=False,
-            timeout=30,
-        )
-        if out.returncode == 0:
-            raw = out.stdout or b""
-            try:
-                text = raw.decode("utf-8", errors="replace")
-            except Exception:
-                text = raw.decode(errors="replace")
+    # One failed frame marks the whole video as failed, so a passing fault gets a second try.
+    for attempt in (1, 2):
+        try:
+            out = subprocess.run(
+                ["powershell", "-NoProfile", "-Command", ps],
+                capture_output=True,
+                check=False,
+                timeout=30,
+            )
+        except (OSError, subprocess.TimeoutExpired) as e:
+            failure = str(e)
         else:
-            text = ""
-    except Exception:
-        text = ""
-    return " ".join((text or "").replace("\r", "\n").split()).strip()
+            if out.returncode == 0:
+                text = out.stdout.decode("utf-8", errors="replace")
+                return " ".join(text.replace("\r", "\n").split()).strip()
+            failure = out.stderr.decode("utf-8", errors="replace").strip()[:500]
+    raise RuntimeError(f"Windows OCR failed: {failure}")
 
 
 def timestamp_roi_tophat(image_bgr) -> Any:

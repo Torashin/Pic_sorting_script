@@ -343,19 +343,15 @@ def timestamp_ocr_batch_worker(frames: list[tuple[float, np.ndarray]]) -> tuple[
     with tempfile.TemporaryDirectory() as td:
         for i, (t_s, frame_bgr) in enumerate(frames):
             roi_path = os.path.join(td, f"roi_{i:04d}.png")
-            try:
-                roi_img = timestamp_roi_tophat(frame_bgr)
-                cv2.imwrite(roi_path, roi_img)
-                text = str(winrt_ocr_text(roi_path) or "").strip()
-            except Exception:
-                roi_img = None
-                text = ""
+            roi_img = timestamp_roi_tophat(frame_bgr)
+            cv2.imwrite(roi_path, roi_img)
+            text = winrt_ocr_text(roi_path)
             rows.append(
                 {
                     "key": int(round(float(t_s) * 10.0)),
                     "t_s": round(float(t_s), 1),
                     "text_hit": bool(text),
-                    "burst_trigger": roi_img is not None and roi_likely_has_timestamp_text(roi_img),
+                    "burst_trigger": roi_likely_has_timestamp_text(roi_img),
                     "candidate": _frame_candidate(t_s, text),
                 }
             )

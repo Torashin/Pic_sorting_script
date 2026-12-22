@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 from audio_processing import compute_audio_fingerprints
 from dedupe.dead_regions import (
@@ -94,7 +95,12 @@ class AnalysisBlocks:
         if audio_entry is None:
             audio_entry = (self._data.get(path) or {}).get("audio")
         candidate_gaps = candidate_internal_dead_regions_from_audio_cache(audio_entry)
-        confirmed = confirm_internal_dead_regions_with_streaming(path, candidate_gaps)
+        try:
+            confirmed = confirm_internal_dead_regions_with_streaming(path, candidate_gaps)
+        except RuntimeError as e:
+            # One unreadable tape must not stop a consolidation run.
+            print(f"[warn] blank-region check failed, not cached ({Path(path).name}): {e}", flush=True)
+            return [], False
         self.put_block(path, "internal_dead", {
             "mtime": status["mtime"],
             "params": status["params"],

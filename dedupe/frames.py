@@ -54,6 +54,8 @@ def sample_hashes_with_times(path: str) -> List[Tuple[str, float]]:
             break
 
     cap.release()
+    if not out:
+        raise RuntimeError(f"No frames could be read from video: {path}")
     return out
 
 
@@ -71,10 +73,9 @@ def estimate_trim_bounds(
 ) -> tuple[float, float]:
     """
     Use audio to find head/tail silence and return (trim_head_s, trim_tail_s).
-    If audio analysis fails (e.g. no audio stream), fall back to (0.0, 0.0).
+    A file with no audio, or audio that cannot be decoded, gets (0.0, 0.0).
     Times are rounded to 1 dp.
     """
-    # Try audio-guided trim first
     try:
         res = detect_head_tail_silence_ffmpeg(
             path,
@@ -84,26 +85,21 @@ def estimate_trim_bounds(
             tail_scan_s=tail_scan_s,
             downmix_mono=True,
         )
-        duration = float(res.get("duration_s", 0.0))
-        head_regions = merge_close_regions(
-            res.get("head_silences", []),
-            min_duration_s=merge_min_duration_s,
-            max_gap_s=merge_max_gap_s,
-        )
-        tail_regions = merge_close_regions(
-            res.get("tail_silences", []),
-            min_duration_s=merge_min_duration_s,
-            max_gap_s=merge_max_gap_s,
-        )
-    except Exception as e:
-        # No audio stream or silencedetect failure  fall back gracefully
-        # Get duration via OpenCV so tail logic can still clamp properly.
-        try:
-            duration = video_duration_s(path)
-        except Exception:
-            duration = 0.0
-        head_regions, tail_regions = [], []
-        print(f"[audio] silencedetect unavailable for {Path(path).name} - assuming no trim. Reason: {e}", flush=True)
+    except RuntimeError as e:
+        # The tape can still be matched on its picture.
+        print(f"[audio] silencedetect failed for {Path(path).name} - assuming no trim. Reason: {e}", flush=True)
+        return 0.0, 0.0
+    duration = float(res.get("duration_s", 0.0))
+    head_regions = merge_close_regions(
+        res.get("head_silences", []),
+        min_duration_s=merge_min_duration_s,
+        max_gap_s=merge_max_gap_s,
+    )
+    tail_regions = merge_close_regions(
+        res.get("tail_silences", []),
+        min_duration_s=merge_min_duration_s,
+        max_gap_s=merge_max_gap_s,
+    )
 
     # Compute trims from (possibly empty) regions
     trim_head = 0.0
@@ -216,6 +212,10 @@ def _stream_frames_ffmpeg(
             frame = np.frombuffer(buf, dtype=np.uint8).reshape(shape)
             yield (round(start_s + idx / fps, 1), frame)
             idx += 1
+        # Only reached when FFmpeg ended the stream; a caller that stops early skips this.
+        returncode = proc.wait(timeout=60)
+        if returncode != 0:
+            raise RuntimeError(f"FFmpeg exited with code {returncode} while reading {Path(path).name}")
     finally:
         try:
             proc.stdout.close()
@@ -225,6 +225,7 @@ def _stream_frames_ffmpeg(
             proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
             proc.kill()
+            proc.wait()
 
 
 def video_duration_s(path: str) -> float:
@@ -235,6 +236,8 @@ def video_duration_s(path: str) -> float:
     fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
     frame_count = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0
     cap.release()
+    if frame_count <= 0:
+        raise RuntimeError(f"Cannot read the duration of video: {path}")
     return float(frame_count / max(fps, 1e-6))
 
 

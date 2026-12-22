@@ -49,6 +49,12 @@ class FileScanState:
     burst_windows: list = field(default_factory=list)
     burst_windows_used: int = 0
     burst_sampled_frames: int = 0
+    failed: bool = False
+
+    @property
+    def cacheable(self) -> bool:
+        """False when the result says more about a failed read than about the video."""
+        return not self.failed and self.data["status"] != "duration_unknown"
 
     def merge(self, stage: str, rows: list[dict]) -> None:
         for row in rows:
@@ -70,6 +76,8 @@ class FileScanState:
     def build_data(self) -> dict:
         """The record to cache and report for this file."""
         data = dict(self.data)
+        if self.failed:
+            data["status"] = "scan_failed"
         if not self.ready_for_io:
             return data
         candidates = list(self.candidates)
@@ -81,7 +89,9 @@ class FileScanState:
         data["burst_windows_used"] = self.burst_windows_used
         data["burst_sampled_frames"] = self.burst_sampled_frames
         data.update(summarize_osd_candidates(candidates))
-        if sampled_frames <= 0:
+        if self.failed:
+            pass
+        elif sampled_frames <= 0:
             data["status"] = "no_samples"
         elif candidates:
             data["status"] = "ok"
