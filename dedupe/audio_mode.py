@@ -9,6 +9,7 @@ from collections import Counter
 import pandas as pd
 
 from audio_processing import ffprobe_duration_seconds
+from dedupe.cpu import auto_worker_count
 from dedupe.hash_store import VideoHashStore
 from dedupe.hashing import filter_hash_seq
 from dedupe.pair_eval import iter_pair_results
@@ -37,8 +38,7 @@ COLUMNS = [
 def _resolve_workers(cfg: AudioConfig) -> int:
     workers = AUDIO_PAIR_WORKERS if cfg.pair_workers is None else cfg.pair_workers
     if workers <= 0:
-        auto_workers = max(1, (os.cpu_count() or 1) - 1)
-        workers = min(auto_workers, max(1, int(AUDIO_PAIR_WORKERS_AUTO_MAX)))
+        workers = auto_worker_count(AUDIO_PAIR_WORKERS_AUTO_MAX)
     return 1 if cfg.debug_pairs else workers
 
 

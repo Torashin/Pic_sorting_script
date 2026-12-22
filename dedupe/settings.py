@@ -109,7 +109,7 @@ TIMELINE_MAX_BITCOUNT   = 58     # filter overexposed/flat hashes.
 TIMELINE_MIN_FILTERED_FRAMES = 30  # skip clips with too few usable timeline hashes.
 TIMELINE_MIN_UNIQUE_RATIO = 0.05   # skip clips dominated by repetitive timeline hashes.
 TIMELINE_DURATION_RATIO_MIN = 0.10 # min/max duration sanity gate for timeline candidates.
-TIMELINE_PAIR_WORKERS   = 0     # 0 = auto (cpu_count-1). Use 1 to disable multiprocessing.
+TIMELINE_PAIR_WORKERS   = 0     # 0 = auto (cpu_count-2). Use 1 to disable multiprocessing.
 TIMELINE_POSTFIT_ENABLE = True  # refine accepted timeline pairs with drift fit + segment extraction.
 TIMELINE_POSTFIT_MAX_MATCHES = 250_000  # cap detailed match points per pair to bound CPU/memory.
 TIMELINE_POSTFIT_SEED_GAP_S = 60.0  # small fixed merge before gaussian smoothing creates the seed mask.

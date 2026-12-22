@@ -9,6 +9,7 @@ from collections import Counter
 import pandas as pd
 
 from audio_processing import ffprobe_duration_seconds
+from dedupe.cpu import auto_worker_count
 from dedupe.hash_store import VideoHashStore
 from dedupe.hashing import bytes_to_int64, filter_hash_seq
 from dedupe.pair_eval import iter_pair_results
@@ -28,7 +29,7 @@ from dedupe.timeline_rows import COLUMNS, TOTAL_BITS, TimelineScorer
 
 def _resolve_workers(cfg: TimelineConfig) -> int:
     workers = TIMELINE_PAIR_WORKERS if cfg.pair_workers is None else cfg.pair_workers
-    return workers if workers > 0 else max(1, (os.cpu_count() or 1) - 1)
+    return workers if workers > 0 else auto_worker_count()
 
 
 def _load_entry(path: str, fid: int, timeline: list, cfg: TimelineConfig, low_info: list) -> dict:
