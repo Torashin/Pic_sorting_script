@@ -9,7 +9,6 @@ from dedupe.dead_regions import (
     candidate_internal_dead_regions_from_audio_cache,
     confirm_internal_dead_regions_with_streaming,
 )
-from dedupe.hashing import bytes_to_int64, filter_hash_seq
 from dedupe.self_repeat import (
     deserialize_self_repeat_info,
     detect_self_repeat_segments_from_timeline_hashes,
@@ -43,26 +42,19 @@ from dedupe.settings import (
     TIMELINE_INTERNAL_DEAD_VISUAL_FRAME_W,
     TIMELINE_INTERNAL_DEAD_VISUAL_SAMPLE_COUNT,
     TIMELINE_LSH_CHUNKS,
-    TIMELINE_MAX_BITCOUNT,
     TIMELINE_MAX_CANDIDATES_PER_FRAME,
-    TIMELINE_MIN_BITCOUNT,
     TIMELINE_RUN_GAP_MULT,
     TIMELINE_STEP_S,
 )
 
 
 class AnalysisBlocks:
-    """Part of VideoHashStore; uses its _data and _dirty."""
+    """Part of VideoHashStore; uses its _data, inspect_block, put_block and get_timeline_seq."""
 
-    def inspect_internal_dead_cache(
-        self,
-        path: str,
-        *,
-        force: bool = False,
-    ) -> dict:
+    def inspect_internal_dead_cache(self, path: str) -> dict:
         try:
             mtime = float(os.path.getmtime(path))
-        except Exception:
+        except OSError:
             mtime = 0.0
         params = {
             "version": int(TIMELINE_INTERNAL_DEAD_CACHE_VERSION),
@@ -76,121 +68,41 @@ class AnalysisBlocks:
             "noise_std_min": float(TIMELINE_INTERNAL_DEAD_NOISE_STD_MIN),
             "noise_neighbor_corr_max": float(TIMELINE_INTERNAL_DEAD_NOISE_NEIGHBOR_CORR_MAX),
         }
-        if force:
-            return {
-                "cache_hit": False,
-                "cache_miss_reason": "forced_rebuild",
-                "params": params,
-                "mtime": mtime,
-            }
-        entry = self._data.get(path)
-        if not isinstance(entry, dict):
-            return {
-                "cache_hit": False,
-                "cache_miss_reason": "missing_entry",
-                "params": params,
-                "mtime": mtime,
-            }
-        cached = entry.get("internal_dead")
-        if cached is None:
-            return {
-                "cache_hit": False,
-                "cache_miss_reason": "missing_internal_dead_cache",
-                "params": params,
-                "mtime": mtime,
-            }
-        try:
-            if not isinstance(cached, dict):
-                return {
-                    "cache_hit": False,
-                    "cache_miss_reason": "invalid_internal_dead_cache",
-                    "params": params,
-                    "mtime": mtime,
-                }
-            if cached.get("params") != params:
-                return {
-                    "cache_hit": False,
-                    "cache_miss_reason": "params_changed",
-                    "params": params,
-                    "mtime": mtime,
-                }
-            if float(cached.get("mtime", 0.0)) != float(mtime):
-                return {
-                    "cache_hit": False,
-                    "cache_miss_reason": "mtime_changed",
-                    "params": params,
-                    "mtime": mtime,
-                }
-            if "data" not in cached:
-                return {
-                    "cache_hit": False,
-                    "cache_miss_reason": "missing_internal_dead_data",
-                    "params": params,
-                    "mtime": mtime,
-                }
-        except Exception:
-            return {
-                "cache_hit": False,
-                "cache_miss_reason": "invalid_internal_dead_cache",
-                "params": params,
-                "mtime": mtime,
-            }
-        return {
-            "cache_hit": True,
-            "cache_miss_reason": None,
-            "params": params,
-            "mtime": mtime,
-        }
+        return self.inspect_block(path, "internal_dead", "internal_dead", params, mtime=mtime)
 
     def get_confirmed_internal_dead_regions(
         self,
         path: str,
         *,
         audio_entry: dict | None = None,
-        force: bool = False,
     ) -> tuple[list[tuple[float, float]], bool]:
-        status = self.inspect_internal_dead_cache(path, force=force)
-        entry = self._data.get(path)
-        if entry is None:
-            entry = {}
-            self._data[path] = entry
-
-        cached = entry.get("internal_dead")
-        if status["cache_hit"] and isinstance(cached, dict):
-            data = cached.get("data", []) or []
+        status = self.inspect_internal_dead_cache(path)
+        if status["cache_hit"]:
             out = []
-            for item in data:
+            for item in self._data[path]["internal_dead"].get("data", []) or []:
                 if not isinstance(item, (list, tuple)) or len(item) < 2:
                     continue
                 try:
                     s = float(item[0])
                     e = float(item[1])
-                except Exception:
+                except (TypeError, ValueError):
                     continue
                 if e > s:
                     out.append((s, e))
             return out, True
 
-        if audio_entry is None and isinstance(entry, dict):
-            audio_entry = entry.get("audio")
+        if audio_entry is None:
+            audio_entry = (self._data.get(path) or {}).get("audio")
         candidate_gaps = candidate_internal_dead_regions_from_audio_cache(audio_entry)
         confirmed = confirm_internal_dead_regions_with_streaming(path, candidate_gaps)
-        entry["internal_dead"] = {
-            "mtime": float(status["mtime"]),
+        self.put_block(path, "internal_dead", {
+            "mtime": status["mtime"],
             "params": status["params"],
             "data": [[round(float(s), 1), round(float(e), 1)] for s, e in confirmed],
-        }
-        self._data[path] = entry
-        self._dirty = True
+        })
         return confirmed, False
 
-    def inspect_a_self_repeat_cache(
-        self,
-        path: str,
-        *,
-        force: bool = False,
-    ) -> dict:
-        mtime = os.path.getmtime(path)
+    def inspect_a_self_repeat_cache(self, path: str) -> dict:
         params = {
             "version": int(TIMELINE_A_SELF_REPEAT_CACHE_VERSION),
             "hamming_thresh": int(TIMELINE_A_SELF_REPEAT_HAMMING_THRESH),
@@ -208,67 +120,20 @@ class AnalysisBlocks:
             ),
             "run_gap_mult": float(TIMELINE_RUN_GAP_MULT),
         }
-        if force:
-            return {"cache_hit": False, "cache_miss_reason": "force", "params": params, "mtime": mtime}
-        entry = self._data.get(path)
-        if not isinstance(entry, dict):
-            return {"cache_hit": False, "cache_miss_reason": "missing_entry", "params": params, "mtime": mtime}
-        cached = entry.get("a_self_repeat")
-        if cached is None:
-            return {
-                "cache_hit": False,
-                "cache_miss_reason": "missing_a_self_repeat_cache",
-                "params": params,
-                "mtime": mtime,
-            }
-        try:
-            if not isinstance(cached, dict):
-                raise TypeError
-            if cached.get("params") != params:
-                return {"cache_hit": False, "cache_miss_reason": "params_changed", "params": params, "mtime": mtime}
-            if float(cached.get("mtime", 0.0)) != float(mtime):
-                return {"cache_hit": False, "cache_miss_reason": "mtime_changed", "params": params, "mtime": mtime}
-            if "data" not in cached:
-                return {
-                    "cache_hit": False,
-                    "cache_miss_reason": "missing_a_self_repeat_data",
-                    "params": params,
-                    "mtime": mtime,
-                }
-        except Exception:
-            return {
-                "cache_hit": False,
-                "cache_miss_reason": "invalid_a_self_repeat_cache",
-                "params": params,
-                "mtime": mtime,
-            }
-        return {"cache_hit": True, "cache_miss_reason": None, "params": params, "mtime": mtime}
+        return self.inspect_block(path, "a_self_repeat", "a_self_repeat", params)
 
     def get_a_self_repeat_analysis(
         self,
         path: str,
         *,
         seq: list[tuple[float, int]] | None = None,
-        force: bool = False,
     ) -> tuple[dict, bool]:
-        status = self.inspect_a_self_repeat_cache(path, force=force)
-        entry = self._data.get(path)
-        if entry is None:
-            entry = {}
-            self._data[path] = entry
-
-        cached = entry.get("a_self_repeat")
-        if status["cache_hit"] and isinstance(cached, dict):
-            return deserialize_self_repeat_info(cached.get("data")), True
+        status = self.inspect_a_self_repeat_cache(path)
+        if status["cache_hit"]:
+            return deserialize_self_repeat_info(self._data[path]["a_self_repeat"].get("data")), True
 
         if seq is None:
-            timeline_raw, _trim = self.get_timeline(path, step_s=TIMELINE_STEP_S)
-            seq = filter_hash_seq(
-                [(t, bytes_to_int64(h)) for t, h in timeline_raw],
-                min_bitcount=TIMELINE_MIN_BITCOUNT,
-                max_bitcount=TIMELINE_MAX_BITCOUNT,
-                collapse_runs=False,
-            )
+            seq = self.get_timeline_seq(path)
         repeat_info = detect_self_repeat_segments_from_timeline_hashes(
             seq,
             total_bits=64,
@@ -285,13 +150,11 @@ class AnalysisBlocks:
             min_offset_s=TIMELINE_A_SELF_REPEAT_MIN_OFFSET_S,
             max_seq_points=TIMELINE_A_SELF_REPEAT_MAX_SEQ_POINTS,
         )
-        entry["a_self_repeat"] = {
-            "mtime": float(status["mtime"]),
+        self.put_block(path, "a_self_repeat", {
+            "mtime": status["mtime"],
             "params": status["params"],
             "data": serialize_self_repeat_info(repeat_info),
-        }
-        self._data[path] = entry
-        self._dirty = True
+        })
         return repeat_info, False
 
     def inspect_audio_fingerprint_cache(
@@ -305,13 +168,7 @@ class AnalysisBlocks:
         min_freq: float = AUDIO_MIN_FREQ,
         max_freq: float = AUDIO_MAX_FREQ,
         rms_thresh_db: float | None = AUDIO_RMS_THRESH_DB,
-        force: bool = False,
     ) -> dict:
-        """
-        Inspect whether audio fingerprints can be reused from cache without recomputation.
-        Returns: {"cache_hit": bool, "cache_miss_reason": str|None, "params": dict, "mtime": float}
-        """
-        mtime = os.path.getmtime(path)
         params = {
             "version": 1,
             "sr": int(target_sr),
@@ -322,75 +179,7 @@ class AnalysisBlocks:
             "max_freq": float(max_freq),
             "rms_thresh_db": rms_thresh_db if rms_thresh_db is None else float(rms_thresh_db),
         }
-        if force:
-            return {
-                "cache_hit": False,
-                "cache_miss_reason": "forced_rebuild",
-                "params": params,
-                "mtime": float(mtime),
-            }
-
-        entry = self._data.get(path)
-        if entry is None:
-            return {
-                "cache_hit": False,
-                "cache_miss_reason": "missing_entry",
-                "params": params,
-                "mtime": float(mtime),
-            }
-
-        cached = entry.get("audio")
-        if cached is None:
-            return {
-                "cache_hit": False,
-                "cache_miss_reason": "missing_audio_cache",
-                "params": params,
-                "mtime": float(mtime),
-            }
-
-        try:
-            if not isinstance(cached, dict):
-                return {
-                    "cache_hit": False,
-                    "cache_miss_reason": "invalid_audio_cache",
-                    "params": params,
-                    "mtime": float(mtime),
-                }
-            if cached.get("params") != params:
-                return {
-                    "cache_hit": False,
-                    "cache_miss_reason": "params_changed",
-                    "params": params,
-                    "mtime": float(mtime),
-                }
-            if float(cached.get("mtime", 0.0)) != float(mtime):
-                return {
-                    "cache_hit": False,
-                    "cache_miss_reason": "mtime_changed",
-                    "params": params,
-                    "mtime": float(mtime),
-                }
-            if "data" not in cached:
-                return {
-                    "cache_hit": False,
-                    "cache_miss_reason": "missing_audio_data",
-                    "params": params,
-                    "mtime": float(mtime),
-                }
-        except Exception:
-            return {
-                "cache_hit": False,
-                "cache_miss_reason": "invalid_audio_cache",
-                "params": params,
-                "mtime": float(mtime),
-            }
-
-        return {
-            "cache_hit": True,
-            "cache_miss_reason": None,
-            "params": params,
-            "mtime": float(mtime),
-        }
+        return self.inspect_block(path, "audio", "audio", params)
 
     def get_audio_fingerprint(
         self,
@@ -403,58 +192,28 @@ class AnalysisBlocks:
         min_freq: float = AUDIO_MIN_FREQ,
         max_freq: float = AUDIO_MAX_FREQ,
         rms_thresh_db: float | None = AUDIO_RMS_THRESH_DB,
-        force: bool = False,
     ) -> dict:
-        cache_status = self.inspect_audio_fingerprint_cache(
-            path,
-            target_sr=target_sr,
-            win_s=win_s,
-            hop_s=hop_s,
-            n_bands=n_bands,
-            min_freq=min_freq,
-            max_freq=max_freq,
-            rms_thresh_db=rms_thresh_db,
-            force=force,
-        )
-        mtime = float(cache_status["mtime"])
-        params = cache_status["params"]
-        valid = bool(cache_status["cache_hit"])
-        miss_reason = str(cache_status.get("cache_miss_reason") or "unknown")
-
-        entry = self._data.get(path)
-        if entry is None:
-            entry = {}
-            self._data[path] = entry
-
-        cached = entry.get("audio")
-        if valid and not (isinstance(cached, dict) and ("data" in cached)):
-            valid = False
-            miss_reason = "invalid_audio_cache"
-
-        if not valid:
-            data = compute_audio_fingerprints(
-                path,
-                target_sr=target_sr,
-                win_s=win_s,
-                hop_s=hop_s,
-                n_bands=n_bands,
-                min_freq=min_freq,
-                max_freq=max_freq,
-                rms_thresh_db=rms_thresh_db,
-            )
-            cached = {
-                "mtime": mtime,
-                "params": params,
+        settings = {
+            "target_sr": target_sr,
+            "win_s": win_s,
+            "hop_s": hop_s,
+            "n_bands": n_bands,
+            "min_freq": min_freq,
+            "max_freq": max_freq,
+            "rms_thresh_db": rms_thresh_db,
+        }
+        status = self.inspect_audio_fingerprint_cache(path, **settings)
+        if not status["cache_hit"]:
+            data = compute_audio_fingerprints(path, **settings)
+            self.put_block(path, "audio", {
+                "mtime": status["mtime"],
+                "params": status["params"],
                 "data": [[float(t), int(h)] for t, h in data],
-            }
-            entry["audio"] = cached
-            self._data[path] = entry
-            self._dirty = True
+            })
 
-        runtime_seq = [(float(t), int(h)) for t, h in cached.get("data", [])]
         return {
-            "params": params,
-            "data": runtime_seq,
-            "cache_hit": bool(valid),
-            "cache_miss_reason": None if valid else miss_reason,
+            "params": status["params"],
+            "data": [(float(t), int(h)) for t, h in self._data[path]["audio"].get("data", [])],
+            "cache_hit": status["cache_hit"],
+            "cache_miss_reason": status["cache_miss_reason"],
         }

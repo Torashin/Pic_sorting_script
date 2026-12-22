@@ -1,0 +1,185 @@
+{
+  "tape_a.mkv": {
+    "mtime": 1600000000.0,
+    "avg": "ffffffffffffffff",
+    "seq": [
+      [
+        "f0f0f0f0f0f0f0f0",
+        0.0
+      ],
+      [
+        "0f0f0f0f0f0f0f0f",
+        4.0
+      ]
+    ],
+    "anchors": {
+      "mtime": 1600000000.0,
+      "params": {
+        "version": 1,
+        "window_s": 120.0,
+        "step_s": 1.0
+      },
+      "trim": [
+        1.0,
+        2.0
+      ],
+      "data": {
+        "start": [
+          [
+            1.0,
+            "0101010101010101"
+          ]
+        ],
+        "end": [
+          [
+            9.0,
+            "0202020202020202"
+          ]
+        ]
+      }
+    },
+    "timeline": {
+      "mtime": 1600000000.0,
+      "params": {
+        "version": 1,
+        "step_s": 1.0
+      },
+      "trim": [
+        1.0,
+        2.0
+      ],
+      "data": [
+        [
+          0.0,
+          "0101010101010101"
+        ],
+        [
+          1.0,
+          "0202020202020202"
+        ],
+        [
+          2.0,
+          "0303030303030303"
+        ],
+        [
+          3.0,
+          "0404040404040404"
+        ],
+        [
+          4.0,
+          "0505050505050505"
+        ],
+        [
+          5.0,
+          "0606060606060606"
+        ]
+      ]
+    },
+    "audio": {
+      "mtime": 1600000000.0,
+      "params": {
+        "version": 1,
+        "sr": 8000,
+        "win_s": 1.0,
+        "hop_s": 1.0,
+        "bands": 16,
+        "min_freq": 200.0,
+        "max_freq": 3400.0,
+        "rms_thresh_db": -65.0
+      },
+      "data": [
+        [
+          0.0,
+          5
+        ],
+        [
+          1.0,
+          6
+        ],
+        [
+          30.0,
+          7
+        ]
+      ]
+    },
+    "internal_dead": {
+      "mtime": 1600000000.0,
+      "params": {
+        "version": 2,
+        "min_gap_s": 5.0,
+        "sample_count": 3,
+        "frame_w": 320,
+        "frame_h": 240,
+        "black_mean_max": 18.0,
+        "black_std_max": 18.0,
+        "noise_sat_max": 35.0,
+        "noise_std_min": 20.0,
+        "noise_neighbor_corr_max": 0.35
+      },
+      "data": [
+        [
+          2.0,
+          29.0
+        ]
+      ]
+    },
+    "a_self_repeat": {
+      "mtime": 1600000000.0,
+      "params": {
+        "version": 1,
+        "hamming_thresh": 20,
+        "min_segment_s": 30.0,
+        "min_bin_votes": 18,
+        "neighbor_bins": 1,
+        "min_offset_s": 20.0,
+        "max_seq_points": 1800,
+        "step_s": 1.0,
+        "bin_s": 1.0,
+        "lsh_chunks": 8,
+        "brute_limit": 15000000,
+        "max_candidates_per_frame": 1500,
+        "run_gap_mult": 4.21
+      },
+      "data": {
+        "repeat_pairs": [],
+        "canonical_segments": [],
+        "repeated_segments": [],
+        "bin_count": 0,
+        "notes": ""
+      }
+    },
+    "osd_dates": {
+      "mtime": 1600000000.0,
+      "params": {
+        "version": 9,
+        "step_s": 9.0,
+        "frame_w": 768,
+        "frame_h": 576,
+        "year_min": 1980,
+        "year_max": 2035,
+        "min_repeat": 3,
+        "burst_enable": true,
+        "burst_window_s": 3.0,
+        "burst_step_s": 1.0,
+        "burst_max_windows": 120
+      },
+      "data": {
+        "duration_s": 60.0,
+        "trim_head_s": 1.0,
+        "trim_tail_s": 2.0,
+        "status": "ok",
+        "summary_version": 4,
+        "candidates": [
+          {
+            "t_s": 3.0,
+            "year": 1994,
+            "month": 5,
+            "day": 2,
+            "time_text": ""
+          }
+        ],
+        "osd_month_year_start": "May 1994"
+      }
+    }
+  }
+}

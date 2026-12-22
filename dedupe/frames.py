@@ -99,19 +99,11 @@ def estimate_trim_bounds(
         # No audio stream or silencedetect failure  fall back gracefully
         # Get duration via OpenCV so tail logic can still clamp properly.
         try:
-            cap = cv2.VideoCapture(path)
-            fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
-            cnt = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0
-            duration = float(cnt / max(fps, 1e-6))
-            cap.release()
+            duration = video_duration_s(path)
         except Exception:
             duration = 0.0
         head_regions, tail_regions = [], []
-        try:
-            fname = Path(path).name
-        except Exception:
-            fname = str(path)
-        print(f"[audio] silencedetect unavailable for {fname} - assuming no trim. Reason: {e}", flush=True)
+        print(f"[audio] silencedetect unavailable for {Path(path).name} - assuming no trim. Reason: {e}", flush=True)
 
     # Compute trims from (possibly empty) regions
     trim_head = 0.0
@@ -141,60 +133,11 @@ def stream_gray_frames_ffmpeg(
     h: int = 32,
     ffmpeg_path: str = "ffmpeg",
 ):
-    """
-    Stream grayscale frames at a fixed fps over [start_s, start_s + duration_s].
-    FFmpeg does the decode + scale to 3232 gray. We silence logs and send stderr to DEVNULL
-    to prevent pipe blocking on noisy sources.
-    """
-    start_s = max(0.0, float(start_s))
-    duration_s = max(0.0, float(duration_s))
-    if duration_s <= 0.0:
-        return
-
-    vf = f"fps={fps},scale={w}:{h}:flags=bicubic,format=gray"
-
-    cmd = [
-        ffmpeg_path,
-        "-hide_banner", "-nostdin",
-        "-loglevel", "quiet", "-nostats",  # hard-silence logs
-        "-ss", f"{start_s:.3f}",
-        "-t",  f"{duration_s:.3f}",
-        "-i",  path,
-        "-vf", vf,
-        "-an", "-sn",
-        "-f", "rawvideo", "-vcodec", "rawvideo",
-        "-threads", str(FFMPEG_THREADS),
-        "pipe:1",
-    ]
-
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,   # <- avoid deadlock on stderr
-        stdin=subprocess.DEVNULL,    # <- be explicit
-        bufsize=0,
+    """Yield (t, h x w gray frame) at a fixed fps over [start_s, start_s + duration_s]."""
+    return _stream_frames_ffmpeg(
+        path, start_s, duration_s, fps=fps, fps_text=f"{fps}", w=w, h=h,
+        pix_fmt="gray", channels=1, ffmpeg_path=ffmpeg_path,
     )
-    frame_size = w * h
-    idx = 0
-    try:
-        while True:
-            buf = proc.stdout.read(frame_size)
-            if not buf or len(buf) < frame_size:
-                break
-            frame = np.frombuffer(buf, dtype=np.uint8).reshape(h, w)
-            t = start_s + idx / fps
-            yield (round(t, 1), frame)
-            idx += 1
-    finally:
-        try:
-            if proc.stdout:
-                proc.stdout.close()
-        except Exception:
-            pass
-        try:
-            proc.wait(timeout=5)
-        except Exception:
-            proc.kill()
 
 
 def stream_bgr_frames_ffmpeg(
@@ -207,17 +150,33 @@ def stream_bgr_frames_ffmpeg(
     h: int = TIMESTAMP_SCAN_FRAME_H,
     ffmpeg_path: str = "ffmpeg",
 ):
-    """
-    Stream BGR frames at fixed fps over [start_s, start_s + duration_s].
-    Used by timestamp OCR scan so we can run ROI extraction on reasonably sized frames.
-    """
+    """Yield (t, h x w x 3 BGR frame); the OCR scan needs reasonably sized colour frames."""
+    fps = max(1e-6, float(fps))
+    return _stream_frames_ffmpeg(
+        path, start_s, duration_s, fps=fps, fps_text=f"{fps:.8f}", w=w, h=h,
+        pix_fmt="bgr24", channels=3, ffmpeg_path=ffmpeg_path,
+    )
+
+
+def _stream_frames_ffmpeg(
+    path: str,
+    start_s: float,
+    duration_s: float,
+    *,
+    fps: float,
+    fps_text: str,
+    w: int,
+    h: int,
+    pix_fmt: str,
+    channels: int,
+    ffmpeg_path: str,
+):
     start_s = max(0.0, float(start_s))
     duration_s = max(0.0, float(duration_s))
-    fps = max(1e-6, float(fps))
     if duration_s <= 0.0:
         return
+    w, h = int(w), int(h)
 
-    vf = f"fps={fps:.8f},scale={int(w)}:{int(h)}:flags=bicubic,format=bgr24"
     cmd = [
         ffmpeg_path,
         "-hide_banner", "-nostdin",
@@ -225,11 +184,10 @@ def stream_bgr_frames_ffmpeg(
         "-ss", f"{start_s:.3f}",
         "-t", f"{duration_s:.3f}",
         "-i", path,
-        "-vf", vf,
+        "-vf", f"fps={fps_text},scale={w}:{h}:flags=bicubic,format={pix_fmt}",
         "-an", "-sn",
-        "-pix_fmt", "bgr24",
-        "-f", "rawvideo",
-        "-vcodec", "rawvideo",
+        "-pix_fmt", pix_fmt,
+        "-f", "rawvideo", "-vcodec", "rawvideo",
         "-threads", str(FFMPEG_THREADS),
         "pipe:1",
     ]
@@ -237,17 +195,17 @@ def stream_bgr_frames_ffmpeg(
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
-        stderr=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,   # an unread stderr pipe would deadlock on noisy sources
         stdin=subprocess.DEVNULL,
         bufsize=0,
     )
-    frame_size = int(w) * int(h) * 3
+    shape = (h, w) if channels == 1 else (h, w, channels)
+    frame_size = w * h * channels
     idx = 0
     try:
         while True:
-            if proc.stdout is None:
-                break
             buf = bytearray()
+            # A pipe read can return part of a frame.
             while len(buf) < frame_size:
                 chunk = proc.stdout.read(frame_size - len(buf))
                 if not chunk:
@@ -255,20 +213,29 @@ def stream_bgr_frames_ffmpeg(
                 buf.extend(chunk)
             if len(buf) < frame_size:
                 break
-            frame = np.frombuffer(buf, dtype=np.uint8).reshape(int(h), int(w), 3)
-            t = start_s + (idx / fps)
-            yield (round(float(t), 1), frame)
+            frame = np.frombuffer(buf, dtype=np.uint8).reshape(shape)
+            yield (round(start_s + idx / fps, 1), frame)
             idx += 1
     finally:
         try:
-            if proc.stdout:
-                proc.stdout.close()
-        except Exception:
+            proc.stdout.close()
+        except OSError:
             pass
         try:
             proc.wait(timeout=5)
-        except Exception:
+        except subprocess.TimeoutExpired:
             proc.kill()
+
+
+def video_duration_s(path: str) -> float:
+    """Duration as OpenCV reports it (frame count over frame rate)."""
+    cap = cv2.VideoCapture(path)
+    if not cap.isOpened():
+        raise RuntimeError(f"Cannot open video: {path}")
+    fps = cap.get(cv2.CAP_PROP_FPS) or 25.0
+    frame_count = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0
+    cap.release()
+    return float(frame_count / max(fps, 1e-6))
 
 
 def sample_anchor_hashes(
@@ -287,13 +254,7 @@ def sample_anchor_hashes(
     head_trim, tail_trim = (0.0, 0.0) if trim is None else trim
     fps = 1.0 / max(step_s, 1e-6)
 
-    # Need total duration to position the tail window.
-    cap = cv2.VideoCapture(path)
-    if not cap.isOpened():
-        raise RuntimeError(f"Could not open video: {path}")
-    vfps = cap.get(cv2.CAP_PROP_FPS) or 25.0
-    dur = float(cap.get(cv2.CAP_PROP_FRAME_COUNT) / max(vfps, 1e-6))
-    cap.release()
+    dur = video_duration_s(path)   # positions the tail window
 
     start_t0 = head_trim
     start_dur = max(0.0, window_s)
@@ -330,13 +291,7 @@ def sample_timeline_hashes(
     head_trim, tail_trim = trim
     fps = 1.0 / max(step_s, 1e-6)
 
-    cap = cv2.VideoCapture(path)
-    if not cap.isOpened():
-        raise RuntimeError(f"Cannot open video: {path}")
-    fps_src = cap.get(cv2.CAP_PROP_FPS) or 25.0
-    frame_count = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0.0
-    duration = float(frame_count / max(fps_src, 1e-6))
-    cap.release()
+    duration = video_duration_s(path)
 
     start_s = max(0.0, float(head_trim))
     end_s = max(start_s, duration - float(tail_trim))

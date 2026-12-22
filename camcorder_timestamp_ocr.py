@@ -1,9 +1,5 @@
-import datetime as dt
-import os
 import re
 import subprocess
-import sys
-import tempfile
 from typing import Any
 
 import cv2
@@ -25,7 +21,7 @@ MONTHS = {
 }
 
 
-def _winrt_ocr_text(image_path: str) -> str:
+def winrt_ocr_text(image_path: str) -> str:
     """
     OCR via built-in Windows Runtime OCR engine.
     Returns empty string on failure.
@@ -81,7 +77,7 @@ Write-Output $result.Text
     return " ".join((text or "").replace("\r", "\n").split()).strip()
 
 
-def _timestamp_roi_tophat(image_bgr) -> Any:
+def timestamp_roi_tophat(image_bgr) -> Any:
     """
     Tuned preprocessor for Hi8 camcorder OSD text in lower-right corner.
     Fixed ROI -> upscale -> grayscale -> local contrast -> mild sharpen.
@@ -105,7 +101,7 @@ def _timestamp_roi_tophat(image_bgr) -> Any:
     return sharp
 
 
-def _roi_likely_has_timestamp_text(proc_roi) -> bool:
+def roi_likely_has_timestamp_text(proc_roi) -> bool:
     """
     Cheap text-likeness heuristic for the preprocessed timestamp ROI.
     Used to trigger local burst rescans even when OCR on the coarse frame
@@ -251,55 +247,11 @@ def _extract_time(text: str) -> str | None:
     return f"{hh:02d}:{mm:02d}"
 
 
-def extract_camcorder_date_from_image(image_path: str) -> dict[str, Any]:
-    """
-    Isolated demo extractor for camcorder OSD date/time in a single image.
-    Single-pass OCR: preprocess fixed bottom-right ROI once, OCR once.
-    Returns structured fields plus OCR debug text.
-    """
-    img = cv2.imread(image_path)
-    if img is None:
-        raise FileNotFoundError(f"Could not read image: {image_path}")
-
-    with tempfile.TemporaryDirectory() as td:
-        proc_path = os.path.join(td, "timestamp_roi_tophat.png")
-        cv2.imwrite(proc_path, _timestamp_roi_tophat(img))
-        ocr_text = _winrt_ocr_text(proc_path)
-
-    month = _extract_month(ocr_text)
-    day = _extract_day(ocr_text)
-    year = _extract_year(ocr_text)
-    time_text = _extract_time(ocr_text)
-
-    date_iso = None
-    if year and month and day:
-        try:
-            date_iso = dt.date(year, month, day).isoformat()
-        except ValueError:
-            date_iso = None
-
-    confidence = "low"
-    if date_iso:
-        confidence = "high" if time_text else "medium"
-    elif (month is not None) and (year is not None):
-        confidence = "medium"
-
+def parse_timestamp_text(text: str) -> dict[str, Any]:
+    """Date and time fields read from one frame's OCR text; None where not found."""
     return {
-        "date_iso": date_iso,
-        "year": year,
-        "month": month,
-        "day": day,
-        "time_text": time_text,
-        "confidence": confidence,
-        # Kept for backward compatibility with prior debug keys.
-        "ocr_full_text": "",
-        "ocr_roi_text": ocr_text,
-        "ocr_merged_text": ocr_text,
-        "ocr_text": ocr_text,
+        "month": _extract_month(text),
+        "year": _extract_year(text),
+        "day": _extract_day(text),
+        "time_text": _extract_time(text),
     }
-
-
-if __name__ == "__main__":
-    if len(sys.argv) != 2:
-        raise SystemExit("Usage: python camcorder_timestamp_ocr.py IMAGE")
-    print(extract_camcorder_date_from_image(sys.argv[1]))

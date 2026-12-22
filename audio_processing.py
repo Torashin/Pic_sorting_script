@@ -6,9 +6,9 @@ Fast audio silence detection for head/tail trimming.
 Key functions:
 - detect_head_tail_silence_ffmpeg: use FFmpeg 'silencedetect' on just the head and tail
 - merge_close_regions: utility to merge tiny gaps
-- (Optional) compute_audio_rms / detect_silent_regions are kept for fallback or debugging
+- compute_audio_fingerprints: coarse per-window hashes of the whole soundtrack
 
-Run directly in PyCharm by editing the 'filepath' variable at the bottom.
+Run directly with a video path to print its head and tail silence.
 """
 
 from __future__ import annotations
@@ -154,7 +154,7 @@ def detect_head_tail_silence_ffmpeg(
         "-vn", "-af", afilter,
         "-f", "null", "-"
     ]
-    code_h, out_h, err_h = _run_ffmpeg(cmd_head)
+    code_h, _out, err_h = _run_ffmpeg(cmd_head)
     if code_h != 0:
         raise RuntimeError("FFmpeg silencedetect (head) failed:\n" + err_h.decode("utf-8", "ignore"))
     head_regions = _parse_silencedetect(err_h.decode("utf-8", "ignore"), t0_offset=0.0)
@@ -168,7 +168,7 @@ def detect_head_tail_silence_ffmpeg(
         "-vn", "-af", afilter,
         "-f", "null", "-"
     ]
-    code_t, out_t, err_t = _run_ffmpeg(cmd_tail)
+    code_t, _out, err_t = _run_ffmpeg(cmd_tail)
     if code_t != 0:
         raise RuntimeError("FFmpeg silencedetect (tail) failed:\n" + err_t.decode("utf-8", "ignore"))
     tail_regions = _parse_silencedetect(err_t.decode("utf-8", "ignore"), t0_offset=tail_start)
@@ -204,10 +204,6 @@ def merge_close_regions(
         merged.append((round(cur_s, 1), round(cur_e, 1)))
     return merged
 
-
-# -------------------------
-# (Optional) PCM-based fallback: keep for reference / debugging
-# -------------------------
 
 def read_audio_ffmpeg_pcm(filepath: str, target_sr: int = 8000) -> tuple[np.ndarray, int]:
     """Decode to mono PCM s16le via FFmpeg at a low sample rate (fast)."""
@@ -310,46 +306,7 @@ def compute_audio_fingerprints(
     return out
 
 
-def compute_audio_rms(filepath: str, win_s: float = 0.5, hop_s: float = 0.2, target_sr: int = 8000) -> List[Tuple[float, float, float]]:
-    y, sr = read_audio_ffmpeg_pcm(filepath, target_sr=target_sr)
-    win = max(1, int(round(win_s * sr)))
-    hop = max(1, int(round(hop_s * sr)))
-    if y.size < win:
-        rms = float(np.sqrt(np.mean(y * y) + 1e-12))
-        db = 20.0 * math.log10(max(rms, 1e-12))
-        return [(0.0, y.size / sr, db)]
-    y2 = np.square(y, dtype=np.float32)
-    kernel = np.ones(win, dtype=np.float32) / float(win)
-    mov = np.convolve(y2, kernel, mode="valid")
-    rms_vec = np.sqrt(mov + 1e-12)
-    idx = np.arange(0, rms_vec.size, hop, dtype=np.int64)
-    rms_vals = rms_vec[idx]
-    starts = idx / sr
-    ends = (idx + win) / sr
-    db = 20.0 * np.log10(np.maximum(rms_vals, 1e-12))
-    return [(float(s), float(e), float(d)) for s, e, d in zip(starts, ends, db)]
-
-
-def detect_silent_regions(filepath: str, rms_win_s: float = 0.5, rms_hop_s: float = 0.2, rms_thresh_db: float = -55.0, min_silence_s: float = 1.5, target_sr: int = 8000) -> List[Tuple[float, float]]:
-    frames = compute_audio_rms(filepath, win_s=rms_win_s, hop_s=rms_hop_s, target_sr=target_sr)
-    regions: List[Tuple[float, float]] = []
-    cur_start: float | None = None
-    for s, e, db in frames:
-        if db <= rms_thresh_db:
-            if cur_start is None:
-                cur_start = s
-        else:
-            if cur_start is not None and (s - cur_start) >= min_silence_s:
-                regions.append((cur_start, s))
-                cur_start = None
-    if cur_start is not None:
-        last_end = frames[-1][1]
-        if (last_end - cur_start) >= min_silence_s:
-            regions.append((cur_start, last_end))
-    return regions
-
-
-def print_silence_report(filepath: str, *, do_full_scan: bool = False) -> None:
+def print_silence_report(filepath: str) -> None:
     print("Fast head/tail silence via FFmpeg silencedetect…")
     try:
         result = detect_head_tail_silence_ffmpeg(
@@ -385,13 +342,6 @@ def print_silence_report(filepath: str, *, do_full_scan: bool = False) -> None:
             print(f"  {s:.1f} → {e:.1f}  (dur {e - s:.1f}s)")
     else:
         print("No tail silence.")
-
-    if do_full_scan:
-        print("\nFull-scan (fallback) at 8 kHz to compare:")
-        all_sil = detect_silent_regions(filepath, target_sr=8000)
-        all_sil = merge_close_regions(all_sil, min_duration_s=1.5, max_gap_s=0.8)
-        for s, e in all_sil:
-            print(f"  {s:.1f} → {e:.1f}")
 
 
 if __name__ == "__main__":

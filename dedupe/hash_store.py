@@ -53,7 +53,7 @@ class VideoHashStore(VisualBlocks, AnalysisBlocks, TimestampBlocks):
                             truncated = truncated[:-1].rstrip()
                         recovered_text = truncated + '\n}'
                         recovered = json.loads(recovered_text)
-                        print(f"[HashStore] Cache file partially recovered; truncated after last complete entry.", flush=True)
+                        print("[HashStore] Cache file partially recovered; truncated after last complete entry.", flush=True)
                 except Exception:
                     recovered = None
 
@@ -96,6 +96,32 @@ class VideoHashStore(VisualBlocks, AnalysisBlocks, TimestampBlocks):
             self._dirty = False
             print(f"[HashStore] cache saved -> {self.path} ({len(self._data)} items)", flush=True)
 
+    def inspect_block(
+        self,
+        path: str,
+        block_name: str,
+        label: str,
+        params: dict,
+        *,
+        required: tuple[str, ...] = ("data",),
+        mtime: float | None = None,
+    ) -> dict:
+        """
+        Say whether one cached block can be reused without recomputing it.
+        Returns: {"cache_hit": bool, "cache_miss_reason": str|None, "params": dict, "mtime": float}
+        """
+        if mtime is None:
+            mtime = float(os.path.getmtime(path))
+        entry = self._data.get(path)
+        reason = "missing_entry"
+        if isinstance(entry, dict):
+            reason = _miss_reason(entry.get(block_name), label, params, required, mtime)
+        return {"cache_hit": reason is None, "cache_miss_reason": reason, "params": params, "mtime": mtime}
+
+    def put_block(self, path: str, block_name: str, block: dict) -> None:
+        self._data.setdefault(path, {})[block_name] = block
+        self._dirty = True
+
     def rename_path_key(
         self,
         old_path: str,
@@ -130,3 +156,21 @@ class VideoHashStore(VisualBlocks, AnalysisBlocks, TimestampBlocks):
         del self._data[old_key]
         self._dirty = True
         return True
+
+
+def _miss_reason(block, label: str, params: dict, required: tuple[str, ...], mtime: float) -> str | None:
+    if block is None:
+        return f"missing_{label}_cache"
+    if not isinstance(block, dict):
+        return f"invalid_{label}_cache"
+    if block.get("params") != params:
+        return "params_changed"
+    try:
+        if float(block.get("mtime", 0.0)) != mtime:
+            return "mtime_changed"
+    except (TypeError, ValueError):
+        return f"invalid_{label}_cache"
+    for key in required:
+        if key not in block:
+            return f"missing_{label}_{key}"
+    return None
