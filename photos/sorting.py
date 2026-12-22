@@ -40,9 +40,6 @@ class SortOptions:
     known_month: int | None = None
 
 
-filemanager = FileManager()
-
-
 def processfile(abs_path, source_dir, dest_dir, options, manager, gui_obj=None):
     if gui_obj and gui_obj.stop_event and gui_obj.stop_event.is_set():
         return
@@ -125,14 +122,15 @@ def processfile(abs_path, source_dir, dest_dir, options, manager, gui_obj=None):
 
 def bulkprocess(source_dir, dest, options=SortOptions(), gui_obj=None):
     t0 = time.time()
+    # Cached dates and metadata must not outlive the run that read them.
+    filemanager = FileManager()
+    failed_items = []
+    failed_lock = threading.Lock()
     listoffiles = get_list_of_files(source_dir)
     if gui_obj:
         gui_obj.total_files = len(listoffiles)
         # reset failure tracking for this run
         gui_obj.failed_items = []
-
-    failed_items = []
-    failed_lock = threading.Lock()
 
     def safe_process(abs_path):
         try:
