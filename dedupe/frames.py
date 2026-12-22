@@ -116,6 +116,9 @@ def estimate_trim_bounds(
 
     trim_head = round(max(0.0, min(trim_head, guard_head_max_s)), 1)
     trim_tail = round(max(0.0, min(trim_tail, guard_tail_max_s)), 1)
+    # A silent soundtrack says nothing about the picture; trimming it all would leave no frames.
+    if duration > 0.0 and trim_head + trim_tail >= duration:
+        return 0.0, 0.0
     return trim_head, trim_tail
 
 

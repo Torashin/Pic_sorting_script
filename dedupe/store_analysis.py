@@ -94,6 +94,9 @@ class AnalysisBlocks:
 
         if audio_entry is None:
             audio_entry = (self._data.get(path) or {}).get("audio")
+        # Without the file or its fingerprints there is nothing to judge, so keep what is stored.
+        if not os.path.exists(path) or not (audio_entry or {}).get("data"):
+            return [], False
         candidate_gaps = candidate_internal_dead_regions_from_audio_cache(audio_entry)
         try:
             confirmed = confirm_internal_dead_regions_with_streaming(path, candidate_gaps)

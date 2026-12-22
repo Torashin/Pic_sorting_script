@@ -71,24 +71,26 @@ def ffprobe_duration_seconds(filepath: str) -> float:
         raise RuntimeError("Could not parse duration from ffprobe.") from e
 
 
-def ffprobe_audio_stream_index(filepath: str) -> int | None:
+def ffprobe_audio_stream(filepath: str) -> tuple[int, int] | None:
+    """(stream index, channel count) of the first audio stream, or None if there is none."""
     cmd = [
         "ffprobe", "-hide_banner", "-v", "error",
         "-select_streams", "a:0",
-        "-show_entries", "stream=index",
-        "-of", "default=noprint_wrappers=1:nokey=1",
+        "-show_entries", "stream=index,channels",
+        "-of", "csv=p=0",
         filepath,
     ]
     code, out, err = _run_ffmpeg(cmd, PROBE_TIMEOUT_S)
     if code != 0:
         raise RuntimeError("ffprobe failed to list audio streams:\n" + err.decode("utf-8", "ignore"))
-    text = out.decode("utf-8", "ignore").strip()
-    if not text:
+    lines = out.decode("utf-8", "ignore").split()
+    if not lines:
         return None
     try:
-        return int(text.splitlines()[0].strip())
-    except ValueError:
-        return None
+        index, channels = lines[0].split(",")[:2]
+        return int(index), int(channels)
+    except ValueError as e:
+        raise RuntimeError(f"Could not parse the audio stream from ffprobe: {lines[0]}") from e
 
 
 # -------------------------
@@ -154,12 +156,14 @@ def detect_head_tail_silence_ffmpeg(
         "head_silences": [],
         "tail_silences": [],
     }
-    if ffprobe_audio_stream_index(filepath) is None:
+    stream = ffprobe_audio_stream(filepath)
+    if stream is None:
         return result
 
     # Build common filter: optional downmix, then silencedetect
     # Note: keep verbosity high enough ('-v info') so silencedetect messages are emitted.
-    adown = "pan=mono|c0=0.5*c0+0.5*c1," if downmix_mono else ""
+    # A mono source has no second channel, so the pan gains would measure it 6 dB too quiet.
+    adown = "pan=mono|c0=0.5*c0+0.5*c1," if downmix_mono and stream[1] > 1 else ""
     afilter = f"{adown}silencedetect=noise={noise_thresh_db}dB:d={min_silence_s}"
 
     # HEAD window (0 -> head_end)
@@ -228,12 +232,12 @@ def read_audio_ffmpeg_pcm(filepath: str, target_sr: int = 8000) -> tuple[np.ndar
     ]
     code, out, err = _run_ffmpeg(cmd)
     if code != 0 or len(out) == 0:
-        stream_idx = ffprobe_audio_stream_index(filepath)
-        if stream_idx is not None:
+        stream = ffprobe_audio_stream(filepath)
+        if stream is not None:
             cmd = [
                 "ffmpeg", "-hide_banner", "-nostdin",
                 "-i", filepath,
-                "-map", f"0:{stream_idx}",
+                "-map", f"0:{stream[0]}",
                 "-vn", "-sn", "-dn",
                 "-ac", "1", "-ar", str(target_sr),
                 "-f", "s16le", "-acodec", "pcm_s16le", "pipe:1"
@@ -261,7 +265,7 @@ def compute_audio_fingerprints(
     Returns [(time_s, hash_int), ...].
     A file with no audio stream gives []. A failed decode raises RuntimeError.
     """
-    if ffprobe_audio_stream_index(filepath) is None:
+    if ffprobe_audio_stream(filepath) is None:
         return []
     y, sr = read_audio_ffmpeg_pcm(filepath, target_sr=target_sr)
     win = max(1, int(round(win_s * sr)))

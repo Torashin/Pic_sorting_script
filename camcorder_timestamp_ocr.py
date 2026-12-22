@@ -58,7 +58,7 @@ $result = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult]
 Write-Output $result.Text
 """
     # One failed frame marks the whole video as failed, so a passing fault gets a second try.
-    for attempt in (1, 2):
+    for _attempt in (1, 2):
         try:
             out = subprocess.run(
                 ["powershell", "-NoProfile", "-Command", ps],
