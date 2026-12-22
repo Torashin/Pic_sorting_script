@@ -7,6 +7,7 @@ import functools
 import json
 import sys
 from collections import Counter
+from datetime import datetime
 from pathlib import Path
 
 from dedupe.settings import VIDEO_HASH_STORE_PATH
@@ -24,6 +25,7 @@ from workflow.rows import (
 from workflow.sheets import read_sheets
 from workflow.update import ensure_edit_plan_sheet, mark_done, update_after_renames
 
+DEFAULT_MANIFEST = str(Path("reports") / "workflow_run_manifest.json")
 FAILED_STATUSES = {"error", "invalid_row", "missing_source", "target_exists", "codec_mismatch"}
 
 
@@ -42,7 +44,7 @@ def _parse_path_map(values: list[str]) -> list[tuple[str, str]]:
 
 
 def _write_manifest(path: str | None, payload: dict[str, object]) -> None:
-    if not path:
+    if not path or not payload["apply"]:
         return
     out_path = Path(path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
@@ -59,10 +61,22 @@ def _note_renames(renames: Renames, results: list[dict[str, object]]) -> None:
                 renames.still_at[path_key(new)] = old
 
 
+def _describe(row: dict[str, object]) -> str:
+    target = row.get("target_path") or row.get("output_path")
+    line = f"  {row['sheet']} row {row['row']}: {row['status']} {row['source_path']} -> {target}"
+    aligned = row.get("aligned")
+    if aligned:
+        line += (f" [{aligned['remux_start_s']:.2f}-{aligned['remux_end_s']:.2f}s,"
+                 f" {aligned['padded_head_s']:.2f}s extra at the start]")
+    return f"{line} ({row['message']})" if row["message"] else line
+
+
 def _print_summary(payload: dict[str, object]) -> int:
-    """Print how many rows ended in each status; return the number that failed."""
+    """Print each row and how many ended in each status; return the number that failed."""
     failed = 0
     for kind in ("rename", "remux", "edit"):
+        for row in payload[f"{kind}_results"]:
+            print(_describe(row), flush=True)
         counts = Counter(row["status"] for row in payload[f"{kind}_results"])
         failed += sum(n for status, n in counts.items() if status in FAILED_STATUSES)
         text = " ".join(f"{status}={n}" for status, n in sorted(counts.items())) or "nothing marked to run"
@@ -80,7 +94,7 @@ def run_workflow(
     include_short: bool = False,
     output_root: str = str(Path("Other") / "remux_output"),
     cache_path: str = VIDEO_HASH_STORE_PATH,
-    manifest: str | None = str(Path("reports") / "workflow_run_manifest.json"),
+    manifest: str | None = DEFAULT_MANIFEST,
     path_map: list[str] | None = None,
 ) -> int:
     workbook = Path(workbook)
@@ -90,6 +104,10 @@ def run_workflow(
         raise ValueError(f"Unsupported mode: {mode}")
 
     path_maps = _parse_path_map(list(path_map or []))
+    if manifest == DEFAULT_MANIFEST:
+        # The manifest is the only record of old and new names, so no run may replace an earlier one.
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
+        manifest = str(Path(manifest).with_name(f"{Path(manifest).stem}_{stamp}.json"))
     payload: dict[str, object] = {
         "workbook": str(workbook),
         "mode": mode,
@@ -162,7 +180,7 @@ def run_workflow(
         save_manifest()
 
     failed = _print_summary(payload)
-    if manifest:
+    if manifest and apply:
         print(f"[workflow] manifest: {manifest}", flush=True)
     return 1 if failed else 0
 
@@ -172,11 +190,12 @@ def main() -> int:
     parser.add_argument("--workbook", default=str(Path("reports") / "dedupe_consolidated.xlsx"))
     parser.add_argument("--mode", choices=["rename", "remux", "edit", "all"], default="all")
     parser.add_argument("--apply", action="store_true", help="Perform filesystem changes. Default is dry-run.")
-    parser.add_argument("--overwrite", action="store_true", help="Allow remux outputs to overwrite existing files.")
+    parser.add_argument("--overwrite", action="store_true", help="Allow remux and edit outputs to overwrite existing files.")
     parser.add_argument("--include-short", action="store_true", help="Include Remux_Short rows as well as Remux_Plan.")
     parser.add_argument("--output-root", default=str(Path("Other") / "remux_output"))
     parser.add_argument("--cache-path", default=VIDEO_HASH_STORE_PATH)
-    parser.add_argument("--manifest", default=str(Path("reports") / "workflow_run_manifest.json"))
+    parser.add_argument("--manifest", default=DEFAULT_MANIFEST,
+                        help="Record of an applied run. The default name gets a time stamp.")
     parser.add_argument("--path-map", action="append", default=[], help="Prefix remap OLD=NEW for safe test runs. Rows outside every OLD are refused "
                              "and the workbook is left alone.")
     args = parser.parse_args()

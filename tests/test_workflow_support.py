@@ -1,7 +1,6 @@
 """Shared setup for the workflow tests: a temp folder, tiny clips and a workbook."""
 
 import io
-import json
 import os
 import shutil
 import subprocess
@@ -9,6 +8,7 @@ import tempfile
 import unittest
 from contextlib import redirect_stdout
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import openpyxl
@@ -100,10 +100,9 @@ class WorkflowCase(unittest.TestCase):
         """Return (exit code, result rows by kind, printed text)."""
         options.setdefault("apply", True)
         manifest = self.root / "reports" / "m.json"
-        manifest.unlink(missing_ok=True)
         printed = io.StringIO()
-        with redirect_stdout(printed):
+        # A dry run writes no manifest, so the results are taken from the summary step.
+        with redirect_stdout(printed), mock.patch.object(rr, "_print_summary", wraps=rr._print_summary) as summary:
             code = rr.run_workflow(workbook=str(self.book), output_root=str(self.out),
                                    cache_path=str(self.root / "cache.json"), manifest=str(manifest), **options)
-        payload = json.loads(manifest.read_text()) if manifest.exists() else {}
-        return code, payload, printed.getvalue()
+        return code, summary.call_args.args[0], printed.getvalue()

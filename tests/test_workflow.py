@@ -1,11 +1,15 @@
 """Rename, remux and edit rows run through the public entry point."""
 
 import datetime
+import io
 import re
 import unittest
 import zipfile
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest import mock
+
+import video_rename_remux as rr
 
 from test_workflow_support import WorkflowCase, make_clip, needs_ffmpeg
 from workflow.media import ffprobe_stream_signatures
@@ -150,7 +154,58 @@ class NamingAndRunTests(WorkflowCase):
         self.assertEqual(self.book.read_bytes(), before)
         _, payload, _ = self.run_workflow(mode="rename", apply=False,
                                           path_map=[f"{self.root.anchor}={self.root}"])
-        self.assertTrue(payload == {} or payload["rename_results"][0]["source_path"].startswith(str(self.root)))
+        self.assertTrue(payload["rename_results"][0]["source_path"].startswith(str(self.root)))
+
+
+class DryRunTests(WorkflowCase):
+    def queue(self, *renames):
+        for old, _ in renames:
+            self.file(old)
+        self.workbook(Rename_Queue=[
+            {"execution_status": "run", "proposed_new_name": new, "file_path": str(self.root / old)}
+            for old, new in renames
+        ])
+
+    def snapshot(self):
+        return {str(p.relative_to(self.root)): p.read_bytes() for p in self.root.rglob("*") if p.is_file()}
+
+    def test_a_dry_run_writes_nothing_and_predicts_apply(self):
+        # Two rows want one name; b frees its name for a.
+        self.queue(("x.mkv", "z"), ("y.mkv", "z"), ("b.mkv", "c"), ("a.mkv", "b"))
+        before = self.snapshot()
+        _, dry, printed = self.run_workflow(apply=False)
+        self.assertEqual(self.snapshot(), before)
+        self.assertIn("z.mkv", printed)
+        _, applied, _ = self.run_workflow(mode="rename")
+        self.assertEqual(statuses(dry, "rename"), ["planned", "target_exists", "planned", "planned"])
+        self.assertEqual(statuses(applied, "rename"), ["renamed", "target_exists", "renamed", "renamed"])
+
+    def test_the_default_manifest_is_not_overwritten_by_later_runs(self):
+        self.queue(("a.mkv", "a2"))
+        options = {"workbook": str(self.book), "mode": "rename", "apply": True,
+                   "cache_path": str(self.root / "cache.json")}
+        with redirect_stdout(io.StringIO()):
+            rr.run_workflow(**options)
+            rr.run_workflow(**options)
+        manifests = sorted((self.root / "reports").glob("workflow_run_manifest*.json"))
+        self.assertEqual(len(manifests), 2)
+        self.assertIn("a2.mkv", manifests[0].read_text())
+
+    def test_a_case_only_rename_is_carried_out(self):
+        self.queue(("case.mkv", "Case"))
+        _, payload, _ = self.run_workflow(mode="rename")
+        self.assertEqual(statuses(payload, "rename"), ["renamed"])
+        self.assertEqual([p.name for p in self.root.glob("*.mkv")], ["Case.mkv"])
+
+    @needs_ffmpeg
+    def test_a_one_part_edit_can_overwrite(self):
+        source = make_clip(self.root / "tape.mp4", audio=0)
+        self.workbook(Edit_Plan=[{"execution_status": "run", "output_name": "one", "source_file_path": source,
+                                  "segment_start_s": 0, "segment_end_s": 1}])
+        self.file("out/one.mkv", b"old")
+        _, payload, _ = self.run_workflow(mode="edit", overwrite=True)
+        self.assertEqual(statuses(payload, "edit"), ["edited"])
+        self.assertGreater((self.out / "one.mkv").stat().st_size, 100)
 
 
 def save_as_excel_would(path, cell, text):
