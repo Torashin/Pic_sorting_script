@@ -143,8 +143,9 @@ def datelogic(
         if need_folderdate_match or only_use_folderdate:
             print(f"Failed to get folder date for {fileobj.abs_path}, - not allowed to proceed (need_folderdate_match=True)")
             return False
+        elif cdate_beats_mdate and cdate:
+            return cdate
         else:
-            # If meta_date is close to file date, pick whichever has priority
             days_mdate_to_cdate = daysbetween(mdate, cdate)
             if days_mdate_to_cdate < 0:        # cdate is earlier than mdate
                 return cdate
@@ -152,10 +153,7 @@ def datelogic(
                     return mdate
             # mdate is more than 62 days before cdate
             elif known_year:
-                if cdate_beats_mdate or not mdate:
-                    return cdate
-                else:
-                    return mdate
+                return mdate or cdate
             else:
                 print(f"Failed to get folder date and metadata date for {fileobj.abs_path}")
                 return False

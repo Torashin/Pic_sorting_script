@@ -113,7 +113,7 @@ class PicSortingScriptGUI:
         options = SortOptions(
             movefiles=values['-move-'],
             rename=values['-generate-'],
-            filedate_beats_metadata=False if values['-filedate-'] else False,
+            filedate_beats_metadata=values['-filedate-'],
             need_folderdate_match=values['-folderdate_true-'],
             update_file_date=values['-update_file_date_true-'],
             update_meta_date=values['-update_meta_date_true-'],
