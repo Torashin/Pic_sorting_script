@@ -19,6 +19,7 @@ from workflow.rows import (
     collect_edit_actions,
     collect_remux_actions,
     collect_rename_actions,
+    reject_shared_outputs,
 )
 from workflow.sheets import read_sheets
 from workflow.update import ensure_edit_plan_sheet, mark_done, update_after_renames
@@ -123,11 +124,16 @@ def run_workflow(
                     update_after_renames(str(workbook), payload["rename_results"])
             _note_renames(renames, payload["rename_results"])
 
+        # Both kinds are collected whatever the mode, so that shared output names are seen.
+        remux_actions = collect_remux_actions(sheets, path_maps=path_maps, renames=renames,
+                                              output_root=output_root, include_short=bool(include_short))
+        edit_actions = collect_edit_actions(sheets, path_maps=path_maps, renames=renames, output_root=output_root)
+        reject_shared_outputs(remux_actions, edit_actions)
+
         if mode in {"remux", "all"}:
             try:
                 execute_remux_actions(
-                    collect_remux_actions(sheets, path_maps=path_maps, renames=renames,
-                                          output_root=output_root, include_short=bool(include_short)),
+                    remux_actions,
                     payload["remux_results"],
                     apply_changes=bool(apply),
                     overwrite=bool(overwrite),
@@ -140,7 +146,7 @@ def run_workflow(
         if mode in {"edit", "all"}:
             try:
                 execute_edit_actions(
-                    collect_edit_actions(sheets, path_maps=path_maps, renames=renames, output_root=output_root),
+                    edit_actions,
                     payload["edit_results"],
                     apply_changes=bool(apply),
                     overwrite=bool(overwrite),

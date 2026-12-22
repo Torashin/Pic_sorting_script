@@ -110,6 +110,19 @@ class OutputTests(WorkflowCase):
         kinds = [s["codec_type"] for s in ffprobe_stream_signatures(str(self.out / "joined.mkv"))]
         self.assertEqual(kinds, ["video", "audio", "audio"])
 
+    def test_two_rows_may_not_share_an_output_or_overwrite_a_source(self):
+        source = make_clip(self.root / "tape.mkv", audio=0)
+        row = {"execution_status": "run", "source_file_path": source, "segment_start_s": 0, "segment_end_s": 1}
+        self.workbook(Remux_Plan=[{**row, "proposed_output_name": "same"}, {**row, "proposed_output_name": "Same"},
+                                  {**row, "proposed_output_name": "tape"}],
+                      Edit_Plan=[{**row, "output_name": "clash"}],
+                      Remux_Short=[{**row, "proposed_output_name": "clash"}])
+        self.out = self.root
+        original = Path(source).read_bytes()
+        _, payload, _ = self.run_workflow(mode="all", overwrite=True, include_short=True)
+        self.assertEqual(statuses(payload, "remux") + statuses(payload, "edit"), ["invalid_row"] * 5)
+        self.assertEqual(Path(source).read_bytes(), original)
+
 
 def save_as_excel_would(path, cell, text):
     """Give a formula cell the saved text result that openpyxl itself cannot write."""

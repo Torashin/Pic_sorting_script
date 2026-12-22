@@ -216,6 +216,22 @@ def _edit_groups(rows: list[SheetRow]) -> list[list[SheetRow]]:
     return out
 
 
+def reject_shared_outputs(remux: list[RemuxAction], edits: list[EditAction]) -> None:
+    """No two rows or edit groups may write one file, and none may write over a source."""
+    users: dict[str, set[object]] = {}
+    for action in remux:
+        users.setdefault(path_key(action.output_path), set()).add((action.sheet_name, action.row_index))
+    for part in edits:
+        users.setdefault(path_key(part.output_path), set()).add(("edit", part.edit_group, part.output_path))
+    sources = {path_key(p) for a in [*remux, *edits] for p in (a.source_path, a.read_path) if p}
+    for action in [*remux, *edits]:
+        name = Path(action.output_path).name
+        if len(users[path_key(action.output_path)]) > 1:
+            action.problem = action.problem or f"more than one row or edit group writes {name}"
+        elif path_key(action.output_path) in sources:
+            action.problem = action.problem or f"output {name} would overwrite a source file"
+
+
 def _part_index(row: SheetRow) -> float | None:
     return 0 if not row.text("part_index") else coerce_seconds(row.cells.get("part_index"))
 
