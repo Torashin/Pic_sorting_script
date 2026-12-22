@@ -1,24 +1,25 @@
-"""Reading the rename, remux and edit rows that are marked to run."""
+"""Turning workbook rows marked to run into actions, with what is wrong with each."""
 
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterator
-
-import openpyxl
 
 from workflow.cells import (
     coerce_seconds,
     format_hms,
     normalize_keyframe_mode,
-    safe_text,
+    path_key,
     should_execute,
     split_ext,
 )
-from workflow.formulas import resolve_execution_status
 from workflow.media import ffprobe_duration_seconds
+from workflow.sheets import SheetRow
+
+RENAME_SHEETS = ["Rename_Queue", "Rename_Done"]
+TIME_HEADERS = ("segment_start_s", "segment_end_s", "start_keyframe_mode", "end_keyframe_mode")
 
 
 @dataclass
@@ -27,6 +28,7 @@ class RenameAction:
     row_index: int
     source_path: str
     target_path: str
+    problem: str = ""
 
 
 @dataclass
@@ -34,17 +36,33 @@ class RemuxAction:
     sheet_name: str
     row_index: int
     source_path: str
+    read_path: str  # where the file is now; differs from source_path only before a planned rename
     output_path: str
     start_s: float
     end_s: float
     start_keyframe_mode: str
     end_keyframe_mode: str
+    problem: str = ""
 
 
 @dataclass
 class EditAction(RemuxAction):
-    edit_group: str
-    part_index: int
+    edit_group: str = ""
+    part_index: int = 0
+
+
+@dataclass
+class Renames:
+    """What the rename step did, or on a dry run would do."""
+
+    new_paths: dict[str, str] = field(default_factory=dict)  # key of old path -> new path
+    still_at: dict[str, str] = field(default_factory=dict)  # key of new path -> where a dry run left it
+
+    def current_name(self, path: str) -> str:
+        return self.new_paths.get(path_key(path), path)
+
+    def on_disk(self, path: str) -> str:
+        return self.still_at.get(path_key(path), path)
 
 
 def apply_path_maps(path: str, mappings: list[tuple[str, str]]) -> str:
@@ -62,71 +80,90 @@ def apply_path_maps(path: str, mappings: list[tuple[str, str]]) -> str:
     return best[1] if best else raw
 
 
-def _iter_action_rows(workbook_path: str, sheet_names: list[str]) -> Iterator[tuple[str, int, dict[str, object], str]]:
-    """Yield (sheet, row number, raw cells by header, execution status)."""
-    wb_raw = openpyxl.load_workbook(workbook_path, data_only=False)
-    wb_values = openpyxl.load_workbook(workbook_path, data_only=True)
-    for sheet_name in sheet_names:
-        if sheet_name not in wb_raw.sheetnames or sheet_name not in wb_values.sheetnames:
-            continue
-        ws_raw = wb_raw[sheet_name]
-        ws_values = wb_values[sheet_name]
-        headers = [safe_text(c.value) for c in ws_raw[1]]
-        for row_idx in range(2, ws_raw.max_row + 1):
-            raw_values = [ws_raw.cell(row=row_idx, column=i + 1).value for i in range(len(headers))]
-            row = dict(zip(headers, raw_values, strict=False))
-            value_status = None
-            if "execution_status" in headers:
-                value_status = ws_values.cell(row=row_idx, column=headers.index("execution_status") + 1).value
-            status = resolve_execution_status(row.get("execution_status"), value_status, raw_values)
-            yield sheet_name, row_idx, row, status
-
-
-def collect_rename_actions(workbook_path: str, *, path_maps: list[tuple[str, str]]) -> list[RenameAction]:
+def collect_rename_actions(
+    sheets: dict[str, list[SheetRow]],
+    *,
+    path_maps: list[tuple[str, str]],
+) -> list[RenameAction]:
     actions: list[RenameAction] = []
-    for sheet_name, row_idx, row, status in _iter_action_rows(workbook_path, ["Rename_Queue", "Rename_Done"]):
-        source_path = safe_text(row.get("file_path"))
-        proposed = safe_text(row.get("proposed_new_name"))
-        if not source_path or not proposed or not should_execute(status):
+    for row in (row for name in RENAME_SHEETS for row in sheets[name]):
+        problem = row.why_unreadable("execution_status")
+        if not problem and not should_execute(row.text("execution_status")):
             continue
-        mapped_source = apply_path_maps(source_path, path_maps)
-        base_name, ext = split_ext(proposed, Path(source_path).suffix or ".mkv")
-        actions.append(RenameAction(
-            sheet_name=sheet_name,
-            row_index=row_idx,
-            source_path=mapped_source,
-            target_path=str(Path(mapped_source).with_name(base_name + ext)),
-        ))
+        source_path = row.text("file_path")
+        proposed = row.text("proposed_new_name")
+        problem = problem or row.why_unreadable("file_path", "proposed_new_name")
+        if not problem and not (source_path and proposed):
+            problem = "file_path and proposed_new_name are both needed"
+        mapped_source = apply_path_maps(source_path, path_maps) if source_path else ""
+        target_path = ""
+        if not problem:
+            base_name, ext = split_ext(proposed, Path(source_path).suffix or ".mkv")
+            target_path = str(Path(mapped_source).with_name(base_name + ext))
+        actions.append(RenameAction(row.sheet, row.index, mapped_source, target_path, problem))
     return actions
 
 
-def _segment_bound(value: object, *, source_path: str, duration_cache: dict[str, float]) -> float | None:
-    text = safe_text(value).lower()
+def _bound(row: SheetRow, header: str, duration: float | None) -> float | None:
+    text = row.text(header).lower()
     if text == "start":
         return 0.0
     if text == "end":
-        if source_path not in duration_cache:
-            duration_cache[source_path] = ffprobe_duration_seconds(source_path)
-        return duration_cache[source_path]
-    return coerce_seconds(value)
+        return duration
+    return coerce_seconds(row.cells.get(header))
 
 
-def _segment_rows(
-    workbook_path: str,
-    sheet_names: list[str],
-    path_maps: list[tuple[str, str]],
-) -> Iterator[tuple[str, int, dict[str, object], str, str, float, float]]:
-    """Rows marked to run that have a source file and a readable, non-empty time range."""
-    duration_cache: dict[str, float] = {}
-    for sheet_name, row_idx, row, status in _iter_action_rows(workbook_path, sheet_names):
-        source_path = safe_text(row.get("source_file_path"))
-        mapped_source = apply_path_maps(source_path, path_maps) if source_path else ""
-        start_s = _segment_bound(row.get("segment_start_s"), source_path=mapped_source, duration_cache=duration_cache)
-        end_s = _segment_bound(row.get("segment_end_s"), source_path=mapped_source, duration_cache=duration_cache)
-        if not source_path or start_s is None or end_s is None or end_s <= start_s:
-            continue
-        if should_execute(status):
-            yield sheet_name, row_idx, row, source_path, mapped_source, float(start_s), float(end_s)
+class _SegmentReader:
+    """Builds cut actions; keeps each source's duration."""
+
+    def __init__(self, path_maps: list[tuple[str, str]], renames: Renames):
+        self.path_maps = path_maps
+        self.renames = renames
+        self.durations: dict[str, float] = {}
+
+    def action(self, row: SheetRow) -> RemuxAction:
+        source = row.text("source_file_path")
+        if source:
+            source = self.renames.current_name(apply_path_maps(source, self.path_maps))
+        read_path = self.renames.on_disk(source) if source else ""
+        problem = row.why_unreadable("execution_status", "source_file_path", *TIME_HEADERS)
+        if not source:
+            problem = problem or "source_file_path is empty"
+        start, end, time_problem = self._times(row, read_path if os.path.isfile(read_path) else "")
+        return RemuxAction(
+            sheet_name=row.sheet,
+            row_index=row.index,
+            source_path=source,
+            read_path=read_path,
+            output_path="",
+            start_s=start,
+            end_s=end,
+            start_keyframe_mode=normalize_keyframe_mode(row.cells.get("start_keyframe_mode")),
+            end_keyframe_mode=normalize_keyframe_mode(row.cells.get("end_keyframe_mode")),
+            problem=problem or time_problem,
+        )
+
+    def _times(self, row: SheetRow, existing_path: str) -> tuple[float, float, str]:
+        duration = None
+        if existing_path:
+            if existing_path not in self.durations:
+                try:
+                    self.durations[existing_path] = ffprobe_duration_seconds(existing_path)
+                except RuntimeError as exc:
+                    return 0.0, 0.0, str(exc)
+            duration = self.durations[existing_path]
+        start, end = _bound(row, "segment_start_s", duration), _bound(row, "segment_end_s", duration)
+        for header, value in (("segment_start_s", start), ("segment_end_s", end)):
+            # "end" cannot be resolved for a missing file, which is reported as such.
+            if value is None and not (row.text(header).lower() == "end" and not existing_path):
+                return 0.0, 0.0, f"cannot read {header} {row.text(header)!r} (use seconds, m:ss or h:mm:ss)"
+        if start is None or end is None:
+            return start or 0.0, end or 0.0, ""
+        if end <= start:
+            return start, end, "segment_end_s is not after segment_start_s"
+        if duration is not None and start >= duration:
+            return start, end, f"segment_start_s {start:g} is past the end of the video ({duration:g}s)"
+        return start, end, ""
 
 
 def _output_path(output_root: str, output_name: str) -> str:
@@ -135,56 +172,91 @@ def _output_path(output_root: str, output_name: str) -> str:
 
 
 def collect_remux_actions(
-    workbook_path: str,
+    sheets: dict[str, list[SheetRow]],
     *,
     path_maps: list[tuple[str, str]],
+    renames: Renames,
     output_root: str,
     include_short: bool,
 ) -> list[RemuxAction]:
+    reader = _SegmentReader(path_maps, renames)
     actions: list[RemuxAction] = []
-    sheet_names = ["Remux_Plan"] + (["Remux_Short"] if include_short else [])
-    for sheet_name, row_idx, row, source_path, mapped_source, start_s, end_s in _segment_rows(
-            workbook_path, sheet_names, path_maps):
-        segment = safe_text(row.get("segment_index")) or "seg"
-        output_name = safe_text(row.get("proposed_output_name")) or (
-            f"{Path(source_path).stem}__seg{segment}__{format_hms(start_s)}__{format_hms(end_s)}"
-        )
-        actions.append(RemuxAction(
-            sheet_name=sheet_name,
-            row_index=row_idx,
-            source_path=mapped_source,
-            output_path=_output_path(output_root, output_name),
-            start_s=start_s,
-            end_s=end_s,
-            start_keyframe_mode=normalize_keyframe_mode(row.get("start_keyframe_mode")),
-            end_keyframe_mode=normalize_keyframe_mode(row.get("end_keyframe_mode")),
-        ))
+    for name in ["Remux_Plan"] + (["Remux_Short"] if include_short else []):
+        for row in sheets[name]:
+            if "execution_status" not in row.unreadable and not should_execute(row.text("execution_status")):
+                continue
+            action = reader.action(row)
+            segment = row.text("segment_index") or "seg"
+            output_name = row.text("proposed_output_name") or (
+                f"{Path(action.source_path).stem}__seg{segment}"
+                f"__{format_hms(action.start_s)}__{format_hms(action.end_s)}"
+            )
+            action.problem = action.problem or row.why_unreadable("proposed_output_name", "segment_index")
+            action.output_path = _output_path(output_root, output_name)
+            actions.append(action)
     return actions
 
 
+def _edit_groups(rows: list[SheetRow]) -> list[list[SheetRow]]:
+    """Rows that together make one output: by edit_group, else by output_name or source."""
+    groups: dict[tuple[str, str], list[SheetRow]] = {}
+    for row in rows:
+        if row.text("edit_group"):
+            key = ("group", row.text("edit_group"))
+        else:
+            key = ("name", row.text("output_name") or Path(row.text("source_file_path")).stem or f"row {row.index}")
+        groups.setdefault(key, []).append(row)
+    out: list[list[SheetRow]] = []
+    for members in groups.values():
+        names = {row.text("output_name") for row in members}
+        if "" in names:
+            out.append(members)
+        else:
+            out += [[row for row in members if row.text("output_name") == name] for name in sorted(names)]
+    return out
+
+
+def _part_index(row: SheetRow) -> float | None:
+    return 0 if not row.text("part_index") else coerce_seconds(row.cells.get("part_index"))
+
+
 def collect_edit_actions(
-    workbook_path: str,
+    sheets: dict[str, list[SheetRow]],
     *,
     path_maps: list[tuple[str, str]],
+    renames: Renames,
     output_root: str,
 ) -> list[EditAction]:
+    """Every row of each group with a row marked to run; any fault stops the whole group."""
+    reader = _SegmentReader(path_maps, renames)
     actions: list[EditAction] = []
-    for sheet_name, row_idx, row, source_path, mapped_source, start_s, end_s in _segment_rows(
-            workbook_path, ["Edit_Plan"], path_maps):
-        stem = Path(source_path).stem
-        group = safe_text(row.get("edit_group")) or safe_text(row.get("output_name")) or stem
-        output_name = safe_text(row.get("output_name")) or f"{stem}__{safe_text(row.get('edit_group')) or 'edit'}"
-        actions.append(EditAction(
-            sheet_name=sheet_name,
-            row_index=row_idx,
-            source_path=mapped_source,
-            output_path=_output_path(output_root, output_name),
-            start_s=start_s,
-            end_s=end_s,
-            start_keyframe_mode=normalize_keyframe_mode(row.get("start_keyframe_mode")),
-            end_keyframe_mode=normalize_keyframe_mode(row.get("end_keyframe_mode")),
-            edit_group=group,
-            part_index=int(coerce_seconds(row.get("part_index")) or 0),
-        ))
-    actions.sort(key=lambda a: (a.output_path.lower(), a.edit_group.lower(), a.part_index, a.start_s, a.row_index))
+    for members in _edit_groups(sheets["Edit_Plan"]):
+        marked = ["execution_status" in r.unreadable or should_execute(r.text("execution_status")) for r in members]
+        if not any(marked):
+            continue
+        members = sorted(members, key=lambda r: (_part_index(r) or 0, r.index))
+        group = members[0].text("edit_group")
+        parts: list[EditAction] = []
+        for row in members:
+            part = EditAction(**vars(reader.action(row)), edit_group=group, part_index=int(_part_index(row) or 0))
+            part.problem = part.problem or row.why_unreadable("output_name", "edit_group", "part_index")
+            if not part.problem and _part_index(row) is None:
+                part.problem = f"cannot read part_index {row.text('part_index')!r}"
+            parts.append(part)
+
+        names = {row.text("output_name") for row in members}
+        stem = Path(parts[0].source_path).stem
+        output_name = max(names) or f"{stem}__{group or 'edit'}"
+        if len(names) > 1:
+            group_problem = f"give every row of edit_group {group!r} the same output_name"
+        elif not all(marked):
+            unmarked = ", ".join(str(r.index) for r, m in zip(members, marked, strict=True) if not m)
+            group_problem = f"only part of this edit is marked to run (not row {unmarked})"
+        else:
+            faulty = ", ".join(str(p.row_index) for p in parts if p.problem)
+            group_problem = f"row {faulty} of this edit cannot be used" if faulty else ""
+        for part in parts:
+            part.output_path = _output_path(output_root, output_name)
+            part.problem = part.problem or group_problem
+        actions += parts
     return actions

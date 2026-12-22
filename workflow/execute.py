@@ -44,7 +44,9 @@ def execute_rename_actions(
         message = ""
         source = Path(action.source_path)
         target = Path(action.target_path)
-        if not source.exists():
+        if action.problem:
+            status, message = "invalid_row", action.problem
+        elif not source.exists():
             status = "missing_source"
             message = "source file does not exist"
         elif source.resolve() == target.resolve():
@@ -61,8 +63,8 @@ def execute_rename_actions(
         results.append({
             "sheet": action.sheet_name,
             "row": action.row_index,
-            "source_path": str(source),
-            "target_path": str(target),
+            "source_path": action.source_path,
+            "target_path": action.target_path,
             "status": status,
             "message": message,
         })
@@ -100,7 +102,7 @@ def _write_whole(target: Path, build) -> None:
 
 def _cut(action: RemuxAction, output_path: str) -> KeyframeAlignedClip:
     return remux_clip_lossless(
-        action.source_path,
+        action.read_path,
         output_path,
         start_s=action.start_s,
         end_s=action.end_s,
@@ -119,8 +121,8 @@ def _segment_result(
     return {
         "sheet": action.sheet_name,
         "row": action.row_index,
-        "source_path": str(Path(action.source_path)),
-        "output_path": str(Path(action.output_path)),
+        "source_path": action.source_path,
+        "output_path": action.output_path,
         "start_s": action.start_s,
         "end_s": action.end_s,
         "status": status,
@@ -142,7 +144,9 @@ def execute_remux_actions(
         message = ""
         aligned: KeyframeAlignedClip | None = None
         cuts: list[KeyframeAlignedClip] = []
-        if not Path(action.source_path).exists():
+        if action.problem:
+            status, message = "invalid_row", action.problem
+        elif not Path(action.read_path).exists():
             status = "missing_source"
             message = "source file does not exist"
         elif target.exists() and not overwrite:
@@ -193,16 +197,17 @@ def execute_edit_actions(
     for action in actions:
         grouped.setdefault((action.output_path, action.edit_group), []).append(action)
 
-    for group in grouped.values():
-        parts = sorted(group, key=lambda a: (a.part_index, a.start_s, a.row_index))
+    for parts in grouped.values():
         target = Path(parts[0].output_path)
-        source_paths = [str(Path(a.source_path)) for a in parts]
+        source_paths = [a.read_path for a in parts]
         status = "planned"
         message = ""
         aligned: list[KeyframeAlignedClip] = []
 
         missing = [p for p in source_paths if not Path(p).exists()]
-        if missing:
+        if any(a.problem for a in parts):
+            status = "invalid_row"
+        elif missing:
             status = "missing_source"
             message = f"missing source file(s): {len(missing)}"
         elif target.exists() and not overwrite:
@@ -222,6 +227,6 @@ def execute_edit_actions(
                 message = str(exc)
 
         for idx, action in enumerate(parts):
-            result = _segment_result(action, status, message, aligned[idx] if idx < len(aligned) else None)
-            results.append({**result, "edit_group": action.edit_group,
-                            "source_path": action.source_path, "output_path": action.output_path})
+            row_message = action.problem if status == "invalid_row" else message
+            result = _segment_result(action, status, row_message, aligned[idx] if idx < len(aligned) else None)
+            results.append({**result, "edit_group": action.edit_group})

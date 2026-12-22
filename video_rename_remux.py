@@ -6,13 +6,24 @@ import argparse
 import functools
 import json
 import sys
+from collections import Counter
 from pathlib import Path
 
 from dedupe.settings import VIDEO_HASH_STORE_PATH
 from run_settings import load_run_settings
+from workflow.cells import path_key
 from workflow.execute import execute_edit_actions, execute_remux_actions, execute_rename_actions
-from workflow.rows import collect_edit_actions, collect_remux_actions, collect_rename_actions
+from workflow.rows import (
+    RENAME_SHEETS,
+    Renames,
+    collect_edit_actions,
+    collect_remux_actions,
+    collect_rename_actions,
+)
+from workflow.sheets import read_sheets
 from workflow.update import ensure_edit_plan_sheet, mark_done, update_after_renames
+
+FAILED_STATUSES = {"error", "invalid_row", "missing_source", "target_exists", "codec_mismatch"}
 
 
 def _parse_path_map(values: list[str]) -> list[tuple[str, str]]:
@@ -38,6 +49,27 @@ def _write_manifest(path: str | None, payload: dict[str, object]) -> None:
         json.dump(payload, fh, indent=2)
 
 
+def _note_renames(renames: Renames, results: list[dict[str, object]]) -> None:
+    for row in results:
+        if row["status"] in {"renamed", "planned"}:
+            old, new = row["source_path"], row["target_path"]
+            renames.new_paths[path_key(old)] = new
+            if row["status"] == "planned":
+                renames.still_at[path_key(new)] = old
+
+
+def _print_summary(payload: dict[str, object]) -> int:
+    """Print how many rows ended in each status; return the number that failed."""
+    failed = 0
+    for kind in ("rename", "remux", "edit"):
+        counts = Counter(row["status"] for row in payload[f"{kind}_results"])
+        failed += sum(n for status, n in counts.items() if status in FAILED_STATUSES)
+        text = " ".join(f"{status}={n}" for status, n in sorted(counts.items())) or "nothing marked to run"
+        print(f"[workflow] {kind} mode={payload['mode']} apply={'yes' if payload['apply'] else 'no'}: {text}",
+              flush=True)
+    return failed
+
+
 def run_workflow(
     *,
     workbook: str = str(Path("reports") / "dedupe_consolidated.xlsx"),
@@ -53,8 +85,6 @@ def run_workflow(
     workbook = Path(workbook)
     if not workbook.exists():
         raise FileNotFoundError(f"Workbook not found: {workbook}")
-    ensure_edit_plan_sheet(str(workbook))
-
     if mode not in {"rename", "remux", "edit", "all"}:
         raise ValueError(f"Unsupported mode: {mode}")
 
@@ -69,14 +99,19 @@ def run_workflow(
         "edit_results": [],
     }
 
+    # Everything is read before the first save, which would drop saved formula values.
+    sheets = read_sheets(str(workbook), [*RENAME_SHEETS, "Remux_Plan", "Remux_Short", "Edit_Plan"])
+    ensure_edit_plan_sheet(str(workbook))
+
     # The manifest is written before each workbook save: it is the record of what changed
     # on disk if that save fails.
     save_manifest = functools.partial(_write_manifest, manifest, payload)
+    renames = Renames()
     try:
         if mode in {"rename", "all"}:
             try:
                 execute_rename_actions(
-                    collect_rename_actions(str(workbook), path_maps=path_maps),
+                    collect_rename_actions(sheets, path_maps=path_maps),
                     payload["rename_results"],
                     cache_path=cache_path,
                     apply_changes=bool(apply),
@@ -86,12 +121,13 @@ def run_workflow(
                 save_manifest()
                 if apply:
                     update_after_renames(str(workbook), payload["rename_results"])
+            _note_renames(renames, payload["rename_results"])
 
         if mode in {"remux", "all"}:
             try:
                 execute_remux_actions(
-                    collect_remux_actions(str(workbook), path_maps=path_maps, output_root=output_root,
-                                          include_short=bool(include_short)),
+                    collect_remux_actions(sheets, path_maps=path_maps, renames=renames,
+                                          output_root=output_root, include_short=bool(include_short)),
                     payload["remux_results"],
                     apply_changes=bool(apply),
                     overwrite=bool(overwrite),
@@ -104,7 +140,7 @@ def run_workflow(
         if mode in {"edit", "all"}:
             try:
                 execute_edit_actions(
-                    collect_edit_actions(str(workbook), path_maps=path_maps, output_root=output_root),
+                    collect_edit_actions(sheets, path_maps=path_maps, renames=renames, output_root=output_root),
                     payload["edit_results"],
                     apply_changes=bool(apply),
                     overwrite=bool(overwrite),
@@ -116,19 +152,10 @@ def run_workflow(
     finally:
         save_manifest()
 
-    rename_done = sum(1 for row in payload["rename_results"] if row.get("status") == "renamed")
-    remux_done = sum(1 for row in payload["remux_results"] if row.get("status") == "remuxed")
-    edit_done = sum(1 for row in payload["edit_results"] if row.get("status") == "edited")
-    print(
-        f"[workflow] mode={mode} apply={'yes' if apply else 'no'} "
-        f"rename_actions={len(payload['rename_results'])} renamed={rename_done} "
-        f"remux_actions={len(payload['remux_results'])} remuxed={remux_done} "
-        f"edit_parts={len(payload['edit_results'])} edited={edit_done}",
-        flush=True,
-    )
+    failed = _print_summary(payload)
     if manifest:
         print(f"[workflow] manifest: {manifest}", flush=True)
-    return 0
+    return 1 if failed else 0
 
 
 def main() -> int:

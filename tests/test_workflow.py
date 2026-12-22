@@ -1,6 +1,9 @@
 """Rename, remux and edit rows run through the public entry point."""
 
+import datetime
+import re
 import unittest
+import zipfile
 from pathlib import Path
 from unittest import mock
 
@@ -40,6 +43,73 @@ class FailingRowTests(WorkflowCase):
         _, payload, _ = self.run_workflow(mode="remux")
         self.assertEqual(statuses(payload, "remux"), ["error", "remuxed"])
         self.assertEqual([p.name for p in self.out.iterdir()], ["good.mkv"])
+
+
+class RowReadingTests(WorkflowCase):
+    def part(self, **extra):
+        return {"execution_status": "run", "output_name": "joined", "edit_group": "g",
+                "source_file_path": str(self.root / "tape.mp4"), "segment_start_s": 0, "segment_end_s": 1, **extra}
+
+    def assert_no_edit(self, *rows):
+        self.file("tape.mp4")
+        self.workbook(Edit_Plan=list(rows))
+        code, payload, _ = self.run_workflow(mode="edit", apply=False)
+        self.assertEqual(set(statuses(payload, "edit")), {"invalid_row"})
+        self.assertEqual(code, 1)
+        return payload["edit_results"]
+
+    def test_a_group_with_an_unreadable_part_is_not_built(self):
+        results = self.assert_no_edit(self.part(part_index=1), self.part(part_index=2, segment_start_s="0;03"))
+        self.assertEqual(len(results), 2)
+
+    def test_a_partly_marked_group_is_not_built(self):
+        self.assert_no_edit(self.part(part_index=1), self.part(part_index=2, execution_status=""))
+
+    def test_formulas_without_a_saved_value_are_errors(self):
+        source = self.file("a.mkv")
+        self.workbook(Rename_Queue=[
+            {"execution_status": "run", "proposed_new_name": '=D2&"_x"', "file_path": source},
+            {"execution_status": '=IF(B3="y","run","")', "proposed_new_name": "b", "file_path": source},
+        ])
+        _, payload, _ = self.run_workflow(mode="rename")
+        self.assertEqual(statuses(payload, "rename"), ["invalid_row", "invalid_row"])
+        self.assertTrue(all("Excel" in r["message"] for r in payload["rename_results"]))
+        self.assertTrue(Path(source).exists())
+
+    def test_a_formula_whose_saved_value_is_empty_text_is_just_not_marked(self):
+        self.workbook(Rename_Queue=[
+            {"execution_status": '=IF(1=2,"run","")', "proposed_new_name": "b", "file_path": self.file("a.mkv")},
+        ])
+        save_as_excel_would(self.book, "A2", "")
+        _, payload, _ = self.run_workflow(mode="rename", apply=False)
+        self.assertEqual(payload["rename_results"], [])
+
+    @needs_ffmpeg
+    def test_bad_times_are_reported_on_their_row(self):
+        source = make_clip(self.root / "tape.mp4", audio=0)
+        row = {"execution_status": "run", "source_file_path": source, "segment_start_s": 0, "segment_end_s": 1}
+        self.workbook(Remux_Plan=[
+            {**row, "segment_start_s": 2, "segment_end_s": 1},
+            {**row, "segment_start_s": "soon"},
+            {**row, "segment_start_s": datetime.timedelta(days=5), "segment_end_s": datetime.timedelta(days=6)},
+            {**row, "segment_start_s": "0:01", "segment_end_s": "0:02", "proposed_output_name": "short"},
+        ])
+        _, payload, _ = self.run_workflow(mode="remux", apply=False)
+        self.assertEqual(statuses(payload, "remux"), ["invalid_row"] * 3 + ["planned"])
+
+
+def save_as_excel_would(path, cell, text):
+    """Give a formula cell the saved text result that openpyxl itself cannot write."""
+    with zipfile.ZipFile(path) as book:
+        parts = {name: book.read(name) for name in book.namelist()}
+    sheet = parts["xl/worksheets/sheet1.xml"].decode()
+    sheet, count = re.subn(rf'<c r="{cell}"([^>]*)><f>(.*?)</f><v\s*/?>(</v>)?</c>',
+                           rf'<c r="{cell}"\1 t="str"><f>\2</f><v>{text}</v></c>', sheet)
+    assert count == 1, sheet
+    parts["xl/worksheets/sheet1.xml"] = sheet.encode()
+    with zipfile.ZipFile(path, "w") as book:
+        for name, data in parts.items():
+            book.writestr(name, data)
 
 
 if __name__ == "__main__":

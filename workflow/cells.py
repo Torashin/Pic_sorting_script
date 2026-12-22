@@ -38,13 +38,23 @@ def coerce_seconds(value: object) -> float | None:
         return float(text)
     except Exception:
         pass
-    parts = text.split(":")
-    if len(parts) == 3:
-        try:
-            return (float(parts[0]) * 3600.0) + (float(parts[1]) * 60.0) + float(parts[2])
-        except Exception:
-            return None
-    return None
+    # "0 days 00:01:30" is how a duration column mixed with text gets rewritten.
+    days, _, clock = text.rpartition(" day")
+    parts = clock.lstrip("s ").split(":")
+    if len(parts) not in (2, 3):
+        return None
+    try:
+        seconds = 0.0
+        for part in parts:
+            seconds = seconds * 60.0 + float(part)
+        return seconds + 86400.0 * float(days or 0)
+    except ValueError:
+        return None
+
+
+def path_key(path: str) -> str:
+    """Two spellings of one file give the same key."""
+    return os.path.normcase(os.path.abspath(path))
 
 
 def normalize_keyframe_mode(value: object) -> str:
