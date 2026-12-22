@@ -19,6 +19,7 @@ from dedupe.hash_store import VideoHashStore
 from dedupe.intervals import intersect_intervals_simple
 from dedupe.match_groups import TapeGroup
 from dedupe.playable import total_s
+from dedupe.prior_edits import PriorEdits
 from dedupe.settings import (
     REMUX_BORDERLINE_MAX_SEGMENT_S,
     REMUX_BORDERLINE_PROBE_COUNT,
@@ -32,7 +33,7 @@ from dedupe.settings import (
 )
 from dedupe.timestamps import summarize_osd_candidates
 from dedupe.video_files import normalize_path
-from dedupe.workbook_state import REMUX_PLAN_SHEET_COLUMNS, RemuxState, select_existing_columns
+from dedupe.workbook_state import REMUX_PLAN_SHEET_COLUMNS, select_existing_columns
 
 
 def _dates_in_segment(path: str, start_s: float, end_s: float) -> tuple[str, str]:
@@ -136,7 +137,7 @@ def _segment_status(length_s: float, uncertain_s: float) -> str:
     return "mixed_unique_and_borderline"
 
 
-def _segment_rows(group_id: str, tape: TapeSummary, prior: RemuxState, finder: BorderlineFinder) -> list[dict]:
+def _segment_rows(group_id: str, tape: TapeSummary, prior: PriorEdits, finder: BorderlineFinder) -> list[dict]:
     unique = tape.coverage.unique
     dates = tape.date_columns
     shared = {
@@ -191,7 +192,7 @@ def _sheet(rows: list[dict]) -> pd.DataFrame:
 
 
 def build_remux_sheets(
-    groups: list[TapeGroup], matches: pd.DataFrame, prior: RemuxState
+    groups: list[TapeGroup], matches: pd.DataFrame, prior: PriorEdits
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Returns (Remux_Plan, Remux_Short), split on the length worth keeping as its own clip."""
     finder = BorderlineFinder(matches)

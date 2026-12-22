@@ -10,6 +10,7 @@ from dedupe.match_groups import build_groups, compare_b_tapes
 from dedupe.match_table import add_confidence, add_dates, add_timeline_placement, read_match_reports
 from dedupe.pair_review import add_clash_columns, add_coverage_columns, add_review_columns, sort_pairs
 from dedupe.playable import TapeHashes, load_playable_basis
+from dedupe.prior_edits import load_prior_edits, place_formulas
 from dedupe.remux_plan import build_remux_sheets
 from dedupe.rename_queue import build_rename_queue
 from dedupe.text import safe_text_cell
@@ -21,8 +22,6 @@ from dedupe.workbook_state import (
     RENAME_WORKFLOW_SHEET_COLUMNS,
     consolidated_sheet_columns,
     is_done,
-    load_prior_edit_plan,
-    load_prior_workflow_and_remux_state,
     select_existing_columns,
     write_consolidated_workbook,
 )
@@ -34,7 +33,6 @@ def consolidate_dedupe_reports(
     folder_a: str,
     folder_b: str,
     output_path: str,
-    state_source_path: str | None = None,
     timestamp_report_path: str | None = None,
 ) -> pd.DataFrame:
     """
@@ -45,6 +43,7 @@ def consolidate_dedupe_reports(
     - Rename_Queue, Rename_Done: every tape, grouped by match. The user edits these.
     - Remux_Plan, Remux_Short: stretches that only folder A has.
     - Edit_Plan: the user's own list of clips to join.
+    - Carried_Over: the user's entries for tapes and segments that are no longer listed.
     - B_Group_Compare: overlap between folder B tapes that match the same A tapes.
     - Consolidated: one row per matched pair.
     - A_Coverage, B_Coverage, Unmatched_A, Unmatched_B: one row per tape.
@@ -77,11 +76,9 @@ def consolidate_dedupe_reports(
     b_comparisons = compare_b_tapes(groups, hashes)
     hashes.store.save_if_dirty()
 
-    queue_state, remux_state = load_prior_workflow_and_remux_state(
-        output_path=output_path, state_source_path=state_source_path
-    )
-    queue = build_rename_queue(groups, queue_state)
-    remux_plan, remux_short = build_remux_sheets(groups, pairs, remux_state)
+    prior = load_prior_edits(output_path)
+    queue = build_rename_queue(groups, prior)
+    remux_plan, remux_short = build_remux_sheets(groups, pairs, prior)
     a_coverage, b_coverage = coverage_sheet(a_summaries, "a"), coverage_sheet(b_summaries, "b")
 
     done = queue["workflow_status"].map(is_done).astype(bool)
@@ -90,7 +87,8 @@ def consolidate_dedupe_reports(
         "Rename_Done": _workflow_sheet(queue[done]),
         "Remux_Plan": remux_plan,
         "Remux_Short": remux_short,
-        "Edit_Plan": load_prior_edit_plan(output_path=output_path, state_source_path=state_source_path),
+        "Edit_Plan": prior.edit_plan,
+        "Carried_Over": prior.unused_sheet(),
         "B_Group_Compare": pd.DataFrame(b_comparisons, columns=B_GROUP_COMPARE_SHEET_COLUMNS),
         "Consolidated": select_existing_columns(pairs, consolidated_sheet_columns(list(metrics), list(pairs.columns))),
         "A_Coverage": a_coverage,
@@ -99,7 +97,7 @@ def consolidate_dedupe_reports(
         "Unmatched_B": unmatched_sheet(b_coverage, "b"),
     }
     _check_sheets(sheets)
-    write_consolidated_workbook(output_path, {name: _blank_missing_text(df) for name, df in sheets.items()})
+    write_consolidated_workbook(output_path, {name: _blank_missing_text(place_formulas(df)) for name, df in sheets.items()})
     print(f"[consolidate] Wrote {len(pairs)} row(s) to {output_path}")
     return pairs
 

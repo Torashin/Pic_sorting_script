@@ -1,19 +1,13 @@
-"""Sheet layout of the consolidated workbook, and the user edits carried between runs."""
+"""Sheet layout of the consolidated workbook."""
 
 from __future__ import annotations
 
-import datetime
-import glob
-import os
 import re
-from dataclasses import dataclass
 
 import pandas as pd
 
 from dedupe.report_files import replace_workbook, write_sheets
-from dedupe.settings import REPORTS_DIR
-from dedupe.text import normalize_col_name, safe_text_cell
-from dedupe.video_files import normalize_path
+from dedupe.text import safe_text_cell
 
 
 CONSOLIDATED_SHEET_BASE_COLUMNS = [
@@ -159,6 +153,8 @@ B_GROUP_COMPARE_SHEET_COLUMNS = [
 ]
 
 
+RENAME_USER_COLUMNS = ("workflow_status", "execution_status", "notes", "proposed_new_name")
+
 RENAME_WORKFLOW_SHEET_COLUMNS = [
     "workflow_status",
     "execution_status",
@@ -249,7 +245,19 @@ EDIT_PLAN_SHEET_COLUMNS = [
 ]
 
 
-SHEETS_LEFT_OUT_WHEN_EMPTY = {"Rename_Queue", "Rename_Done", "Remux_Plan", "Remux_Short", "B_Group_Compare"}
+CARRIED_OVER_SHEET_COLUMNS = [
+    "from_sheet",
+    "workflow_status",
+    "execution_status",
+    "notes",
+    "proposed_name",
+    "file_path",
+    "segment_start_s",
+    "segment_end_s",
+]
+
+
+SHEETS_LEFT_OUT_WHEN_EMPTY = {"Rename_Queue", "Rename_Done", "Remux_Plan", "Remux_Short", "B_Group_Compare", "Carried_Over"}
 
 DONE_STATUSES = {"done", "complete", "completed", "archived"}
 
@@ -277,256 +285,3 @@ def consolidated_sheet_columns(mode_names: list[str], available_columns: list[st
     cols.extend(matched_by_cols)
     cols.extend(strength_cols)
     return [c for c in cols if c in available_columns]
-
-
-def remux_segment_state_key(path: str, start_s: float, end_s: float) -> str:
-    return f"{normalize_path(path)}|{float(start_s):.1f}|{float(end_s):.1f}"
-
-
-@dataclass
-class RemuxState:
-    """The user's entries on the remux sheets, by exact segment and by tape."""
-    by_segment: dict[str, dict[str, str]]
-    by_path: dict[str, list[dict[str, object]]]
-
-    def for_segment(self, path: str, start_s: float, end_s: float) -> dict[str, str]:
-        """This segment's entries, or those of the old segment most like it."""
-        exact = self.by_segment.get(remux_segment_state_key(path, start_s, end_s))
-        return exact or self._closest(path, start_s, end_s) or dict.fromkeys(REMUX_USER_COLUMNS, "")
-
-    def _closest(self, path: str, start_s: float, end_s: float) -> dict[str, str]:
-        scored = []
-        for order, old in enumerate(self.by_path.get(normalize_path(path), [])):
-            old_start, old_end = old["start_s"], old["end_s"]
-            shared = min(end_s, old_end) - max(start_s, old_start)
-            if shared > 0.0:
-                fraction = shared / (max(end_s, old_end) - min(start_s, old_start))
-                scored.append((-fraction, abs(start_s - old_start) + abs(end_s - old_end), order, old["state"]))
-        if not scored:
-            return {}
-        minus_fraction, edge_delta, _order, state = min(scored, key=lambda item: item[:3])
-        return state if -minus_fraction >= 0.60 or edge_delta <= 30.0 else {}
-
-
-def load_prior_workflow_and_remux_state(
-    *,
-    output_path: str | None,
-    state_source_path: str | None,
-) -> tuple[dict[str, dict[str, str]], RemuxState]:
-    prior_queue_state: dict[str, dict[str, str]] = {}
-    prior_remux_state: dict[str, dict[str, str]] = {}
-    prior_remux_state_by_path: dict[str, list[dict[str, object]]] = {}
-    def _merge_text_state(existing: dict[str, str] | None, incoming: dict[str, str] | None) -> dict[str, str]:
-        out = dict(existing or {})
-        for k, v in (incoming or {}).items():
-            txt = safe_text_cell(v)
-            if txt or (k not in out):
-                out[k] = txt
-        return out
-
-    def _coerce_seconds_cell(value) -> float | None:
-        try:
-            if value is None or (pd.isna(value) if not isinstance(value, str) else False):
-                return None
-        except Exception:
-            pass
-        try:
-            if isinstance(value, pd.Timedelta):
-                return float(value.total_seconds())
-        except Exception:
-            pass
-        try:
-            if isinstance(value, datetime.timedelta):
-                return float(value.total_seconds())
-        except Exception:
-            pass
-        if isinstance(value, str):
-            txt = value.strip()
-            if not txt:
-                return None
-            try:
-                td = pd.to_timedelta(txt)
-                if not pd.isna(td):
-                    return float(td.total_seconds())
-            except Exception:
-                pass
-        num = pd.to_numeric(value, errors="coerce")
-        if pd.isna(num):
-            return None
-        return float(num)
-
-    def _read_prior_queue_state_from_workbook(path: str) -> tuple[dict[str, dict[str, str]], bool]:
-        state_local: dict[str, dict[str, str]] = {}
-        has_done_local = False
-        for sheet_name in ["Rename_Queue", "Rename_Done"]:
-            try:
-                prior_queue = pd.read_excel(path, sheet_name=sheet_name)
-            except Exception:
-                continue
-            if prior_queue.empty or ("file_path" not in prior_queue.columns):
-                continue
-            for _, prow in prior_queue.iterrows():
-                p = prow.get("file_path")
-                if not isinstance(p, str) or not p.strip():
-                    continue
-                workflow_status = safe_text_cell(prow.get("workflow_status", ""))
-                if is_done(workflow_status):
-                    has_done_local = True
-                state_local[normalize_path(p)] = _merge_text_state(state_local.get(normalize_path(p)), {
-                    "workflow_status": workflow_status,
-                    "execution_status": safe_text_cell(prow.get("execution_status", "")),
-                    "proposed_new_name": safe_text_cell(prow.get("proposed_new_name", "")),
-                    "decision": safe_text_cell(prow.get("decision", "")),
-                    "notes": safe_text_cell(prow.get("notes", "")),
-                })
-        return state_local, has_done_local
-
-    def _read_prior_remux_state_from_workbook(path: str) -> tuple[dict[str, dict[str, str]], dict[str, list[dict[str, object]]]]:
-        state_local: dict[str, dict[str, str]] = {}
-        by_path_local: dict[str, list[dict[str, object]]] = {}
-        for sheet_name in ["Remux_Plan", "Remux_Short"]:
-            try:
-                remux_df = pd.read_excel(path, sheet_name=sheet_name)
-            except Exception:
-                continue
-            if remux_df.empty:
-                continue
-            cols_norm = {normalize_col_name(c): c for c in remux_df.columns}
-            c_path = cols_norm.get("source_file_path") or cols_norm.get("file_path")
-            c_start = cols_norm.get("segment_start_s")
-            c_end = cols_norm.get("segment_end_s")
-            if not c_path or not c_start or not c_end:
-                continue
-            for _, prow in remux_df.iterrows():
-                p = prow.get(c_path)
-                if not isinstance(p, str) or not p.strip():
-                    continue
-                s = _coerce_seconds_cell(prow.get(c_start))
-                e = _coerce_seconds_cell(prow.get(c_end))
-                if s is None or e is None:
-                    continue
-                row_state = {
-                    "workflow_status": safe_text_cell(prow.get("workflow_status", "")),
-                    "execution_status": safe_text_cell(prow.get("execution_status", "")),
-                    "proposed_output_name": safe_text_cell(prow.get("proposed_output_name", "")),
-                    "notes": safe_text_cell(prow.get("notes", "")),
-                }
-                key = remux_segment_state_key(p, float(s), float(e))
-                state_local[key] = _merge_text_state(state_local.get(key), row_state)
-                by_path_local.setdefault(normalize_path(p), []).append(
-                    {"start_s": float(s), "end_s": float(e), "state": row_state}
-                )
-        return state_local, by_path_local
-
-    state_paths: list[str] = []
-    if output_path:
-        state_paths.append(str(output_path))
-    if state_source_path:
-        src = str(state_source_path)
-        if src and (src not in state_paths):
-            state_paths.append(src)
-
-    has_done_local = False
-    for state_path in state_paths:
-        if not os.path.exists(state_path):
-            continue
-        try:
-            state_local, has_done_candidate = _read_prior_queue_state_from_workbook(state_path)
-            remux_exact_local, remux_by_path_local = _read_prior_remux_state_from_workbook(state_path)
-            if not has_done_candidate:
-                try:
-                    done_sheet = pd.read_excel(state_path, sheet_name="Rename_Done")
-                    has_done_candidate = bool((not done_sheet.empty) and ("file_path" in done_sheet.columns))
-                except Exception:
-                    pass
-            for k, v in state_local.items():
-                prior_queue_state[k] = _merge_text_state(prior_queue_state.get(k), v)
-            for k, v in remux_exact_local.items():
-                prior_remux_state[k] = _merge_text_state(prior_remux_state.get(k), v)
-            for k, items in remux_by_path_local.items():
-                prior_remux_state_by_path.setdefault(k, []).extend(items)
-            if has_done_candidate:
-                has_done_local = True
-                break
-        except Exception:
-            continue
-
-    if (not prior_queue_state or not has_done_local) and output_path:
-        archive_dir = os.path.join(REPORTS_DIR, "archive", "backups")
-        if os.path.isdir(archive_dir):
-            stem = os.path.splitext(os.path.basename(str(output_path)))[0]
-            archive_candidates = sorted(
-                glob.glob(os.path.join(archive_dir, f"{stem}*.xlsx")),
-                key=lambda p: os.path.getmtime(p),
-                reverse=True,
-            )
-            seen_paths = {os.path.normcase(os.path.normpath(p)) for p in state_paths}
-            fallback_state: dict[str, dict[str, str]] = {}
-            for candidate in archive_candidates:
-                cand_norm = os.path.normcase(os.path.normpath(candidate))
-                if cand_norm in seen_paths:
-                    continue
-                try:
-                    state_local, has_done_candidate = _read_prior_queue_state_from_workbook(candidate)
-                    remux_exact_local, remux_by_path_local = _read_prior_remux_state_from_workbook(candidate)
-                except Exception:
-                    continue
-                if not state_local:
-                    continue
-                if not has_done_candidate:
-                    try:
-                        done_sheet = pd.read_excel(candidate, sheet_name="Rename_Done")
-                        has_done_candidate = bool((not done_sheet.empty) and ("file_path" in done_sheet.columns))
-                    except Exception:
-                        pass
-                if has_done_candidate:
-                    for k, v in state_local.items():
-                        prior_queue_state[k] = _merge_text_state(prior_queue_state.get(k), v)
-                    for k, v in remux_exact_local.items():
-                        prior_remux_state[k] = _merge_text_state(prior_remux_state.get(k), v)
-                    for k, items in remux_by_path_local.items():
-                        prior_remux_state_by_path.setdefault(k, []).extend(items)
-                    print(f"[consolidate] restored workflow state from archive: {candidate}", flush=True)
-                    has_done_local = True
-                    break
-                if not fallback_state:
-                    fallback_state = state_local
-            if (not prior_queue_state) and fallback_state:
-                for k, v in fallback_state.items():
-                    prior_queue_state[k] = _merge_text_state(prior_queue_state.get(k), v)
-
-    if prior_queue_state:
-        done = sum(is_done(state["workflow_status"]) for state in prior_queue_state.values())
-        print(f"[consolidate] prior workflow states loaded: {len(prior_queue_state)} (done={done})", flush=True)
-    return prior_queue_state, RemuxState(prior_remux_state, prior_remux_state_by_path)
-
-
-def load_prior_edit_plan(
-    *,
-    output_path: str | None,
-    state_source_path: str | None,
-) -> pd.DataFrame:
-    state_paths: list[str] = []
-    if output_path:
-        state_paths.append(str(output_path))
-    if state_source_path:
-        src = str(state_source_path)
-        if src and (src not in state_paths):
-            state_paths.append(src)
-
-    for path in state_paths:
-        if not os.path.exists(path):
-            continue
-        try:
-            df = pd.read_excel(path, sheet_name="Edit_Plan")
-        except Exception:
-            continue
-        if df is None:
-            continue
-        if df.empty:
-            return pd.DataFrame(columns=EDIT_PLAN_SHEET_COLUMNS)
-        for col in EDIT_PLAN_SHEET_COLUMNS:
-            if col not in df.columns:
-                df[col] = ""
-        return select_existing_columns(df, EDIT_PLAN_SHEET_COLUMNS)
-    return pd.DataFrame(columns=EDIT_PLAN_SHEET_COLUMNS)

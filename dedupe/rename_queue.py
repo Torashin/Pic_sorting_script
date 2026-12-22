@@ -10,9 +10,8 @@ import pandas as pd
 from dedupe.coverage_views import TapeSummary
 from dedupe.match_groups import TapeGroup
 from dedupe.pair_review import repeated_pct
+from dedupe.prior_edits import PriorEdits
 from dedupe.video_files import normalize_path
-
-USER_COLUMNS = ("workflow_status", "execution_status", "proposed_new_name", "notes")
 
 
 def _tape_row(tape: TapeSummary, notes_on_others: list[str]) -> dict[str, object]:
@@ -84,13 +83,12 @@ def _group_rows(group: TapeGroup) -> list[dict[str, object]]:
     return [row | shared for row in rows]
 
 
-def build_rename_queue(groups: list[TapeGroup], prior_state: dict[str, dict[str, str]]) -> pd.DataFrame:
+def build_rename_queue(groups: list[TapeGroup], prior: PriorEdits) -> pd.DataFrame:
     """One row per tape, with the groups that are safest to act on first."""
     blocks = [(group.kind, _group_rows(group)) for group in groups]
     kinds = ("matched_group", "unmatched_a", "unmatched_b")
     blocks.sort(key=lambda block: (block[1][0]["triage_tier"], kinds.index(block[0])))
     rows = [row for _kind, block in blocks for row in block]
     for row in rows:
-        state = prior_state.get(normalize_path(row["file_path"]), {})
-        row |= {column: state.get(column, "") for column in USER_COLUMNS}
+        row |= prior.for_tape(row["file_path"])
     return pd.DataFrame(rows)
