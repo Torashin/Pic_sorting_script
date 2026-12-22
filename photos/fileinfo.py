@@ -209,10 +209,6 @@ class FileObject:
             return str(self.dest_dir + self.problem_path + self.new_rel_dir + self.new_basename + self.extension)
 
     @property
-    def no_of_tags(self):
-        return len(self.metadata)
-
-    @property
     def image_hash(self):
         if not self._image_hash:
             try:
