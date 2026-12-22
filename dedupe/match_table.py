@@ -154,7 +154,7 @@ def _mode_strength(df: pd.DataFrame, cols: dict[str, str]) -> pd.Series | None:
         votes = _ratio_score(_metric(df, cols, "audio_votes"), max(900.0, AUDIO_MIN_VOTES * 120.0))
         overlap = _ratio_score(_metric(df, cols, "audio_overlap_s"), max(70.0, AUDIO_MIN_OVERLAP_S * 1.2))
         strengths.append(_clip01(0.55 * votes + 0.45 * overlap))
-    legacy = ("legacy_best_aligned_diff_0_64", "avg_frame_diff_0_64")
+    legacy = ("legacy_best_aligned_diff__064_", "avg_frame_diff__064_")
     if any(name in cols for name in legacy):
         strengths.append(_clip01(1.0 - _metric(df, cols, *legacy) / 64.0))
     return _best_of(*strengths) if strengths else None

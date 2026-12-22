@@ -10,7 +10,7 @@ from openpyxl import load_workbook
 
 from dedupe.hash_store import VideoHashStore
 from dedupe.report_files import replace_workbook
-from dedupe.settings import REPORTS_DIR, TIMESTAMP_SUMMARY_VERSION
+from dedupe.settings import TIMESTAMP_SUMMARY_VERSION
 from dedupe.text import normalize_col_name, safe_text_cell
 from dedupe.timestamps import summarize_osd_candidates, timestamp_summary_differs
 from dedupe.video_files import normalize_path
@@ -141,10 +141,8 @@ NO_DATES = TapeDates()
 
 
 def load_tape_dates(report_path: str | None) -> dict[str, TapeDates]:
-    """Read the timestamp report as {normalised path: dates}."""
-    if report_path is None:
-        report_path = os.path.join(REPORTS_DIR, "dedupe_timestamps.xlsx")
-    if not os.path.exists(report_path):
+    """Read the timestamp report as {normalised path: dates}. None means no dates are wanted."""
+    if report_path is None or not os.path.exists(report_path):
         return {}
     dates: dict[str, TapeDates] = {}
     try:
@@ -164,11 +162,12 @@ def load_tape_dates(report_path: str | None) -> dict[str, TapeDates]:
             path = row[c_path]
             if isinstance(path, str) and path.strip():
                 dates[normalize_path(path)] = TapeDates(
-                    start=str(row[c_start] or ""),
-                    end=str(row[c_end] or ""),
+                    start=safe_text_cell(row[c_start]),
+                    end=safe_text_cell(row[c_end]),
                     span_months=_whole_number(row.get(c_span)),
                     hits=_whole_number(row.get(c_hits)),
-                    out_of_order=bool(row.get(c_order, False)),
+                    # An empty cell is NaN, which counts as true.
+                    out_of_order=pd.notna(row.get(c_order)) and bool(row.get(c_order)),
                 )
     except Exception as e:
         print(f"[consolidate] warning: failed reading timestamp report {report_path}: {e}", flush=True)
