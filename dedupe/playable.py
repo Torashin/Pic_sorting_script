@@ -80,15 +80,18 @@ class PlayableWindow:
         return out
 
     def to_source(self, intervals: Intervals) -> Intervals:
-        out = [(self._source_time(start), self._source_time(end)) for start, end in intervals if end > start]
-        return merge_intervals_simple(out)
+        return merge_intervals_simple([
+            (self._source_time(start), self._source_time(end, is_end=True)) for start, end in intervals if end > start
+        ])
 
-    def _source_time(self, playable_s: float) -> float:
+    def _source_time(self, playable_s: float, *, is_end: bool = False) -> float:
+        """Where two spans meet, a stretch ends with the first span and starts with the second."""
         offset = 0.0
         source_s = playable_s
         for span_start, span_end in self.spans:
-            if playable_s >= offset:
-                source_s = span_start + (playable_s - offset)
+            into_span_s = playable_s - offset
+            if into_span_s > 1e-6 or (into_span_s > -1e-6 and not is_end):
+                source_s = span_start + max(0.0, into_span_s)
             offset += span_end - span_start
         return source_s
 

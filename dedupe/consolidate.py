@@ -18,7 +18,7 @@ from dedupe.rename_queue import build_rename_queue
 from dedupe.text import safe_text_cell, unique_in_order
 from dedupe.timestamp_report import load_tape_dates
 from dedupe.unique_footage import add_unique_footage
-from dedupe.video_files import list_videos_in_folder
+from dedupe.video_files import list_videos_in_folder, normalize_path
 from dedupe.workbook_state import (
     B_GROUP_COMPARE_SHEET_COLUMNS,
     RENAME_WORKFLOW_SHEET_COLUMNS,
@@ -54,12 +54,17 @@ def consolidate_dedupe_reports(
     if pairs.empty:
         print("[consolidate] No rows to export.")
         return pairs
+    a_files, b_files = list_videos_in_folder(folder_a), list_videos_in_folder(folder_b)
+    # A report may spell a path with different letter case. The cache knows the folder's spelling.
+    spelling = {normalize_path(path): path for path in a_files + b_files}
+    for column in ("file_a", "file_b"):
+        pairs[column] = [spelling.get(normalize_path(path), path) for path in pairs[column]]
+
     dates = load_tape_dates(timestamp_report_path)
     add_confidence(pairs, metrics)
     add_dates(pairs, dates)
     add_timeline_placement(pairs, metrics)
 
-    a_files, b_files = list_videos_in_folder(folder_a), list_videos_in_folder(folder_b)
     unreadable = UnreadableTapes()
     _warn_about_missing_files(pairs, unreadable)
     runtimes = probe_runtimes(a_files + b_files, unreadable)

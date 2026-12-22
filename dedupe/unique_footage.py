@@ -95,7 +95,8 @@ def _recover_common_edges(
     Credit an edge gap that the best B match has too.
 
     When both tapes have the same unmatched edge, the matcher most likely missed the
-    overlap there, so it is shared footage and not footage that only A has.
+    overlap there, so it is shared footage and not footage that only A has. Where the
+    whole of B is matched there is nothing it could hold, so A's gap stays.
     """
     if not TIMELINE_A_COMMON_EDGE_RECOVERY_ENABLE or unique.duration_s <= 0.0 or tape.sections != 1:
         return unique
@@ -103,11 +104,13 @@ def _recover_common_edges(
     b_tape = b_tapes[normalize_path(best["file_b"])]
     if b_tape.sections != 1 or best["confidence_score"] < TIMELINE_A_COMMON_EDGE_RECOVERY_MIN_CONF:
         return unique
-    shared_s = (
-        min(tape.missing_start_s, b_tape.missing_start_s) + min(tape.missing_end_s, b_tape.missing_end_s)
-    )
+    edges = [(tape.missing_start_s, b_tape.missing_start_s), (tape.missing_end_s, b_tape.missing_end_s)]
+    shared_s = sum(min(a_gap_s, b_gap_s) for a_gap_s, b_gap_s in edges)
     residual_s = unique.missing_s - shared_s
-    if residual_s <= TIMELINE_A_COMMON_EDGE_RECOVERY_FULL_IF_RESIDUAL_LE_S:
+    # Matches start and stop on sampled frames, so a few seconds missing is not a gap.
+    sampling_s = max(5.0, 2.0 * TIMELINE_STEP_S)
+    b_shares_every_gap = all(b_gap_s > sampling_s for a_gap_s, b_gap_s in edges if a_gap_s > sampling_s)
+    if b_shares_every_gap and residual_s <= TIMELINE_A_COMMON_EDGE_RECOVERY_FULL_IF_RESIDUAL_LE_S:
         return Amount(unique.duration_s, unique.duration_s)
     return Amount(unique.covered_s + shared_s, unique.duration_s)
 

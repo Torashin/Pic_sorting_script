@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 import numpy as np
 import pandas as pd
 
@@ -15,10 +17,22 @@ from dedupe.settings import (
 )
 from dedupe.text import normalize_col_name
 from dedupe.timestamp_report import NO_DATES, TapeDates
-from dedupe.video_files import canonicalize_pair, normalize_path
+from dedupe.video_files import normalize_path
 
 # {mode: {plain metric name: column in the match table}}
 Metrics = dict[str, dict[str, str]]
+
+
+def _check_folder_order(path: str, file_a: str, file_b: str, folder_a: str, folder_b: str) -> None:
+    """The report's times belong to its own A and B columns, so the names cannot just be swapped."""
+    def inside(file: str, folder: str) -> bool:
+        return normalize_path(file).startswith(os.path.join(normalize_path(folder), ""))
+
+    if inside(file_a, folder_b) and inside(file_b, folder_a) and not inside(file_a, folder_a):
+        raise ValueError(
+            f"{path} was made with the two folders the other way round. "
+            "Give the folders in the same order as for the scan, or run the scan again."
+        )
 
 
 def _merge_report(rows: dict[tuple[str, str], dict], mode: str, path: str, folder_a: str, folder_b: str) -> None:
@@ -38,7 +52,7 @@ def _merge_report(rows: dict[tuple[str, str], dict], mode: str, path: str, folde
         file_a, file_b = row[col_a], row[col_b]
         if not isinstance(file_a, str) or not isinstance(file_b, str):
             continue
-        file_a, file_b = canonicalize_pair(file_a, file_b, folder_a, folder_b)
+        _check_folder_order(path, file_a, file_b, folder_a, folder_b)
         key = (normalize_path(file_a), normalize_path(file_b))
         merged = rows.setdefault(key, {"file_a": file_a, "file_b": file_b})
         merged[f"matched_by_{mode}"] = True

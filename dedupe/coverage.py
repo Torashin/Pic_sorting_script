@@ -39,7 +39,8 @@ class Amount:
 
     @property
     def is_full(self) -> bool:
-        return (
+        # With nothing covered, a very short tape would pass on its few missing seconds.
+        return self.covered_s > 0.0 and (
             self.pct >= TIMELINE_COVERAGE_FULL_MIN_PCT
             or self.missing_s <= TIMELINE_COVERAGE_FULL_MAX_MISSING_S
         )
@@ -146,21 +147,18 @@ def _source_duration_s(rows: pd.DataFrame, side: str) -> float:
     )
 
 
-def _uncertain_gaps(covered: Intervals, duration_s: float, bridge_gap_s: float) -> Intervals:
+def _uncertain_edges(covered: Intervals, duration_s: float, bridge_gap_s: float) -> Intervals:
     """
-    Gaps short enough that the matcher may have missed an overlap there.
+    Gaps at either end that are short enough for the matcher to have missed an overlap there.
 
-    Only unmatched stretches can be uncertain; accepted matches stay covered.
+    A gap between two matches is never uncertain: it is bridged, or too long to be a miss.
     """
-    internal_max_s = min(300.0, max(45.0, 0.75 * bridge_gap_s))
     edge_max_s = min(120.0, max(15.0, 0.20 * bridge_gap_s))
     edge = 0.5 * float(TIMELINE_STEP_S)
-    uncertain = []
-    for start, end in interval_complement(covered, start_s=0.0, end_s=duration_s):
-        at_edge = start <= edge or end >= duration_s - edge
-        if end - start <= (edge_max_s if at_edge else internal_max_s):
-            uncertain.append((start, end))
-    return uncertain
+    return [
+        (start, end) for start, end in interval_complement(covered, start_s=0.0, end_s=duration_s)
+        if (start <= edge or end >= duration_s - edge) and end - start <= edge_max_s
+    ]
 
 
 def _measure_tape(rows: pd.DataFrame, side: str, basis: PlayableBasis, runtime_s: float) -> TapeCoverage:
@@ -178,7 +176,7 @@ def _measure_tape(rows: pd.DataFrame, side: str, basis: PlayableBasis, runtime_s
     )
     covered = merge_intervals_simple(window.to_playable(matched), gap_tolerance_s=bridge_gap_s)
     raw = merge_intervals_simple(window.to_playable(unbridged))
-    uncertain = _uncertain_gaps(covered, duration_s, bridge_gap_s)
+    uncertain = _uncertain_edges(covered, duration_s, bridge_gap_s)
     return TapeCoverage(
         path=path,
         window=window,
