@@ -394,11 +394,7 @@ def print_silence_report(filepath: str, *, do_full_scan: bool = False) -> None:
             print(f"  {s:.1f} → {e:.1f}")
 
 
-# -------------------------
-# PyCharm-friendly test harness
-# -------------------------
-
 if __name__ == "__main__":
-    print()
-    filepath = r"example_input_video.mkv"  # change me
-    print_silence_report(filepath, do_full_scan=False)
+    if len(sys.argv) != 2:
+        raise SystemExit("Usage: python audio_processing.py VIDEO")
+    print_silence_report(sys.argv[1])

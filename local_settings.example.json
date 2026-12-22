@@ -1,0 +1,14 @@
+{
+  "video_dedupe": {
+    "folder_a": "D:/Example Videos/Archive A",
+    "folder_b": "E:/Example Videos/Archive B",
+    "run_timeline_scan": true,
+    "run_timestamp_scan": false,
+    "consolidate_include_legacy": false,
+    "open_consolidated_report": true
+  },
+  "video_rename_remux": {
+    "mode": "all",
+    "apply": false
+  }
+}

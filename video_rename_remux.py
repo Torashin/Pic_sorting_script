@@ -6,6 +6,7 @@ import math
 import os
 import re
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -14,6 +15,7 @@ from typing import Iterable
 import openpyxl
 
 import video_dedupe as vd
+from run_settings import load_run_settings
 
 
 DONE_STATUS_VALUES = {"done", "complete", "completed", "archived"}
@@ -1366,22 +1368,7 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    print()
-    # PyCharm-friendly run block. Edit values below, then Run this file directly.
-    WORKFLOW_CONFIG = {
-        "workbook": str(Path("reports") / "dedupe_consolidated.xlsx"),
-        "mode": "edit",  # "rename", "remux", "edit", or "all"
-        "apply": True,  # set True to perform real filesystem changes
-        "overwrite": False,
-        "include_short": False,
-        "output_root": str(Path("Other") / "remux_output"),
-        "cache_path": vd.VIDEO_HASH_STORE_PATH,
-        "manifest": str(Path("reports") / "workflow_run_manifest.json"),
-        # Example safe test remap:
-        # "path_map": [
-        #     r"D:\Example Videos\Archive A=C:\path\to\test\archive_a",
-        #     r"E:\Example Videos\Archive B=C:\path\to\test\archive_b",
-        # ],
-        "path_map": [],
-    }
-    raise SystemExit(run_workflow(**WORKFLOW_CONFIG))
+    # With no arguments, as when run from an IDE, the options come from local_settings.json.
+    if len(sys.argv) > 1:
+        raise SystemExit(main())
+    raise SystemExit(run_workflow(**load_run_settings("video_rename_remux")))

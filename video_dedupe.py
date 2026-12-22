@@ -50,6 +50,8 @@ from openpyxl import load_workbook
 from pandas import ExcelWriter
 import PySimpleGUI as sg
 
+from run_settings import load_run_settings
+
 # Audio helpers  estimate head/tail silence to trim dead air (fast).
 from audio_processing import (
     detect_head_tail_silence_ffmpeg,
@@ -12750,39 +12752,18 @@ def run_dedupe_pipeline(
     }
 
 
+def main() -> None:
+    settings = load_run_settings("video_dedupe")
+    folder_a, folder_b = settings.pop("folder_a", None), settings.pop("folder_b", None)
+    if len(sys.argv) > 1:
+        if len(sys.argv) != 3:
+            raise SystemExit("Usage: python video_dedupe.py [FOLDER_A FOLDER_B]")
+        folder_a, folder_b = sys.argv[1:]
+    if not folder_a or not folder_b:
+        raise SystemExit("Give two folders, or set folder_a and folder_b in local_settings.json.")
+    # Settings may use forward slashes; cache keys use the native form.
+    run_dedupe_pipeline(directories=[os.path.normpath(folder_a), os.path.normpath(folder_b)], **settings)
+
+
 if __name__ == "__main__":
-    print()
-    # Example: compare two folders. Recursive scan of subdirectories.
-    folder_a = r"D:\Example Videos\Archive A"
-    folder_b = r"E:\Example Videos\Archive B"
-    directories = [folder_a, folder_b]
-
-    # Run knobs (PyCharm-friendly; edit and Run)
-    PIPELINE_CONFIG = {
-        # Default: rerun timeline, then rebuild consolidated workbook.
-        # Set run_timestamp_scan=True to build/update dedupe_timestamps.xlsx.
-        "run_anchors_scan": False,
-        "run_legacy_scan": False,
-        "run_audio_scan": False,
-        "run_timeline_scan": False,
-        "run_timestamp_scan": False,
-        "consolidate_include_anchors": True,
-        "consolidate_include_legacy": False,
-        "consolidate_include_audio": False,
-        "consolidate_include_timeline": True,
-        "consolidate_include_timestamps": True,
-        "auto_tune_timeline": False,
-        "timeline_enable_speed_sweep": TIMELINE_ENABLE_SPEED_SWEEP,
-        "timestamp_step_s": TIMESTAMP_SCAN_STEP_S,
-        "timestamp_frame_w": TIMESTAMP_SCAN_FRAME_W,
-        "timestamp_frame_h": TIMESTAMP_SCAN_FRAME_H,
-        "timestamp_workers": TIMESTAMP_SCAN_WORKERS,
-        "expected_parts_per_b": 2,
-        "backup_label": "",
-        "open_consolidated_report": True,
-    }
-
-    run_dedupe_pipeline(
-        directories=directories,
-        **PIPELINE_CONFIG,
-    )
+    main()

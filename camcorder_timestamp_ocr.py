@@ -2,6 +2,7 @@ import datetime as dt
 import os
 import re
 import subprocess
+import sys
 import tempfile
 from typing import Any
 
@@ -299,6 +300,6 @@ def extract_camcorder_date_from_image(image_path: str) -> dict[str, Any]:
 
 
 if __name__ == "__main__":
-    TEST_IMAGE_PATH = r"example_input_image.png"
-    result = extract_camcorder_date_from_image(TEST_IMAGE_PATH)
-    print(result)
+    if len(sys.argv) != 2:
+        raise SystemExit("Usage: python camcorder_timestamp_ocr.py IMAGE")
+    print(extract_camcorder_date_from_image(sys.argv[1]))
