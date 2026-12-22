@@ -17,9 +17,13 @@
 # For the full license text, see the COPYING file at the root directory of this project.
 
 import PySimpleGUI as sg
-import funcs as pssfuncs
+from photos.sorting import SortOptions, bulkprocess
 import os
 import threading
+
+
+DEFAULT_SOURCE_DIR = os.path.expanduser('~/Desktop/test')
+DEFAULT_DEST_DIR = os.path.expanduser('~/Desktop/dest')
 
 
 class PicSortingScriptGUI:
@@ -49,10 +53,10 @@ class PicSortingScriptGUI:
         sg.theme('DarkBlue')
         main_layout = [
             [sg.Text('Select source directory:', pad=(5, (5, 0)))],
-            [sg.InputText(pssfuncs.defaultsourcedir, size=(50, 1), key='-sourcedir-'),
+            [sg.InputText(DEFAULT_SOURCE_DIR, size=(50, 1), key='-sourcedir-'),
              sg.FolderBrowse('Browse', initial_folder=self.working_directory)],
             [sg.Text('Select destination directory:', pad=(5, (10, 0)))],
-            [sg.InputText(pssfuncs.defaultdestdir, size=(50, 1), key='-destdir-'),
+            [sg.InputText(DEFAULT_DEST_DIR, size=(50, 1), key='-destdir-'),
              sg.FolderBrowse('Browse', initial_folder=self.working_directory)],
             [sg.Frame('Options', [
                 [sg.Text('File Move Type:')],
@@ -103,12 +107,14 @@ class PicSortingScriptGUI:
     def start_process(self, values):
         sourcedir = values['-sourcedir-']
         destdir = values['-destdir-']
-        move_files = True if values['-move-'] else False
-        rename_files = True if values['-generate-'] else False
-        filedate_beats_metadadate = False if values['-filedate-'] else False
-        need_folderdate_match = True if values['-folderdate_true-'] else False
-        update_file_date = True if values['-update_file_date_true-'] else False
-        update_meta_date = True if values['-update_meta_date_true-'] else False
+        options = SortOptions(
+            movefiles=values['-move-'],
+            rename=values['-generate-'],
+            filedate_beats_metadata=False if values['-filedate-'] else False,
+            need_folderdate_match=values['-folderdate_true-'],
+            update_file_date=values['-update_file_date_true-'],
+            update_meta_date=values['-update_meta_date_true-'],
+        )
 
         # Update status bar
         self.total_files = 0  # Set the total number of files (replace with actual count)
@@ -125,9 +131,8 @@ class PicSortingScriptGUI:
 
         # Start processing in a separate thread
         self.process_thread = threading.Thread(
-            target=pssfuncs.bulkprocess,
-            args=(sourcedir, destdir, self, rename_files, move_files, need_folderdate_match,
-                  filedate_beats_metadadate, update_file_date, update_meta_date)
+            target=bulkprocess,
+            args=(sourcedir, destdir, options, self)
         )
         self.process_thread.start()
 

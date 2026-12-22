@@ -16,11 +16,12 @@ from PIL import Image
 from pillow_heif import register_heif_opener
 
 import audio_processing
-import funcs
 import main
 from dedupe.frames import sample_hashes_with_times, sample_timeline_hashes
 from dedupe.hashing import hex_to_vec
 from dedupe.report_files import export_excel
+from photos.metadata import edit_metadata, get_metadata
+from photos.sorting import SortOptions, bulkprocess
 
 
 class RuntimeCompatibilityTests(unittest.TestCase):
@@ -59,10 +60,10 @@ class RuntimeCompatibilityTests(unittest.TestCase):
         previous_cwd = Path.cwd()
         try:
             os.chdir(self.root)
-            metadata = funcs.get_metadata(str(photo))
+            metadata = get_metadata(str(photo))
             self.assertEqual(metadata[0]["EXIF:DateTimeOriginal"], "2024:02:19 12:34:56")
-            funcs.edit_metadata(str(photo), {"DateTimeOriginal": "2024:02:20 01:02:03"})
-            metadata = funcs.get_metadata(str(photo))
+            edit_metadata(str(photo), {"DateTimeOriginal": "2024:02:20 01:02:03"})
+            metadata = get_metadata(str(photo))
             self.assertEqual(metadata[0]["EXIF:DateTimeOriginal"], "2024:02:20 01:02:03")
         finally:
             os.chdir(previous_cwd)
@@ -72,7 +73,7 @@ class RuntimeCompatibilityTests(unittest.TestCase):
         photo = self.make_photo()
         destination = self.root / "destination"
         destination.mkdir()
-        funcs.bulkprocess(str(photo.parent), str(destination), movefiles=False)
+        bulkprocess(str(photo.parent), str(destination), SortOptions(movefiles=False))
         copied = destination / "2024-02" / photo.name
         self.assertTrue(photo.exists())
         self.assertEqual(copied.read_bytes(), photo.read_bytes())
