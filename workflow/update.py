@@ -148,27 +148,14 @@ def mark_done(workbook_path: str, results: list[dict[str, object]], status: str)
 
 
 def ensure_edit_plan_sheet(workbook_path: str) -> None:
+    """Give the user an Edit_Plan sheet with every column, leaving what is there in place."""
     wb = openpyxl.load_workbook(workbook_path, data_only=False)
-    rows: list[list[object]] = []
-    if "Edit_Plan" in wb.sheetnames:
-        ws = wb["Edit_Plan"]
-        existing_headers = [ws.cell(row=1, column=i).value for i in range(1, ws.max_column + 1)]
-        if [safe_text(h) for h in existing_headers] == list(EDIT_PLAN_SHEET_COLUMNS):
-            return
-        # Preserve existing cell values by rebuilding the sheet with the canonical header order.
-        header_map = {str(h): idx + 1 for idx, h in enumerate(existing_headers) if h is not None}
-        for row_idx in range(2, ws.max_row + 1):
-            values = [
-                ws.cell(row=row_idx, column=header_map[col]).value if col in header_map else ""
-                for col in EDIT_PLAN_SHEET_COLUMNS
-            ]
-            if any(v not in (None, "") for v in values):
-                rows.append(values)
-        del wb["Edit_Plan"]
-    ws = wb.create_sheet("Edit_Plan")
-    for col_idx, header in enumerate(EDIT_PLAN_SHEET_COLUMNS, start=1):
+    ws = wb["Edit_Plan"] if "Edit_Plan" in wb.sheetnames else wb.create_sheet("Edit_Plan")
+    present = _build_header_map(ws)
+    missing = [column for column in EDIT_PLAN_SHEET_COLUMNS if column not in present]
+    if not missing:
+        return
+    last = max(present.values(), default=0)
+    for col_idx, header in enumerate(missing, start=last + 1):
         ws.cell(row=1, column=col_idx).value = header
-    for row_idx, values in enumerate(rows, start=2):
-        for col_idx, value in enumerate(values, start=1):
-            ws.cell(row=row_idx, column=col_idx).value = value
     save_workbook(Path(workbook_path), wb)

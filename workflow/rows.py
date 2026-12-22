@@ -19,6 +19,7 @@ from workflow.media import ffprobe_duration_seconds
 from workflow.sheets import SheetRow
 
 RENAME_SHEETS = ["Rename_Queue", "Rename_Done"]
+UNMAPPED = "the source path is not under any --path-map prefix"
 TIME_HEADERS = ("segment_start_s", "segment_end_s", "start_keyframe_mode", "end_keyframe_mode")
 
 
@@ -65,19 +66,20 @@ class Renames:
         return self.still_at.get(path_key(path), path)
 
 
-def apply_path_maps(path: str, mappings: list[tuple[str, str]]) -> str:
-    raw = str(path)
-    norm_raw = os.path.normcase(os.path.normpath(raw))
+def apply_path_maps(path: str, mappings: list[tuple[str, str]]) -> str | None:
+    """Redirect by the longest matching prefix. With maps given, None for a path none of them covers."""
+    if not mappings or not path:
+        return path
+    norm_path = os.path.normpath(path)
     best: tuple[int, str] | None = None
     for src, dst in mappings:
-        norm_src = os.path.normcase(os.path.normpath(src))
-        if norm_raw == norm_src or norm_raw.startswith(norm_src + os.sep):
-            suffix = raw[len(src):].lstrip("\\/")
-            candidate = os.path.join(dst, suffix) if suffix else dst
-            rank = len(norm_src)
-            if best is None or rank > best[0]:
-                best = (rank, candidate)
-    return best[1] if best else raw
+        # A drive root already ends in a separator.
+        prefix = os.path.normpath(src).rstrip(os.sep)
+        if os.path.normcase(f"{norm_path}{os.sep}").startswith(os.path.normcase(prefix) + os.sep):
+            suffix = norm_path[len(prefix):].lstrip(os.sep)
+            if best is None or len(prefix) > best[0]:
+                best = (len(prefix), os.path.join(dst, suffix) if suffix else dst)
+    return best[1] if best else None
 
 
 def collect_rename_actions(
@@ -95,7 +97,9 @@ def collect_rename_actions(
         problem = problem or row.why_unreadable("file_path", "proposed_new_name")
         if not problem and not (source_path and proposed):
             problem = "file_path and proposed_new_name are both needed"
-        mapped_source = apply_path_maps(source_path, path_maps) if source_path else ""
+        mapped_source = apply_path_maps(source_path, path_maps)
+        if mapped_source is None:
+            problem, mapped_source = problem or UNMAPPED, source_path
         target_path = ""
         if not problem:
             base_name, ext = split_ext(proposed, Path(source_path).suffix or ".mkv")
@@ -123,10 +127,13 @@ class _SegmentReader:
 
     def action(self, row: SheetRow) -> RemuxAction:
         source = row.text("source_file_path")
-        if source:
-            source = self.renames.current_name(apply_path_maps(source, self.path_maps))
-        read_path = self.renames.on_disk(source) if source else ""
         problem = row.why_unreadable("execution_status", "source_file_path", *TIME_HEADERS)
+        mapped = apply_path_maps(source, self.path_maps)
+        if mapped is None:
+            problem = problem or UNMAPPED
+        elif mapped:
+            source = self.renames.current_name(mapped)
+        read_path = self.renames.on_disk(source) if source and mapped else ""
         if not source:
             problem = problem or "source_file_path is empty"
         start, end, time_problem = self._times(row, read_path if os.path.isfile(read_path) else "")

@@ -124,6 +124,35 @@ class OutputTests(WorkflowCase):
         self.assertEqual(Path(source).read_bytes(), original)
 
 
+class NamingAndRunTests(WorkflowCase):
+    def test_a_dot_in_the_new_name_keeps_the_video_extension(self):
+        self.workbook(Rename_Queue=[
+            {"execution_status": "run", "proposed_new_name": "Xmas 12.05.1998", "file_path": self.file("a.mkv")},
+            {"execution_status": "run", "proposed_new_name": "b2.MP4", "file_path": self.file("b.mkv")},
+        ])
+        _, payload, _ = self.run_workflow(mode="rename")
+        self.assertEqual([Path(r["target_path"]).name for r in payload["rename_results"]],
+                         ["Xmas 12.05.1998.mkv", "b2.MP4"])
+
+    def test_a_drive_root_map_redirects_rows_and_unmapped_rows_are_refused(self):
+        copy = self.file("copy/a.mkv")
+        real = str(Path(self.root.anchor) / "no_such_folder" / "a.mkv")
+        elsewhere = self.file("b.mkv")
+        self.workbook(Rename_Queue=[
+            {"execution_status": "run", "proposed_new_name": "new", "file_path": real},
+            {"execution_status": "run", "proposed_new_name": "new2", "file_path": elsewhere},
+        ])
+        before = self.book.read_bytes()
+        mapping = f"{self.root.anchor}no_such_folder={Path(copy).parent}"
+        _, payload, _ = self.run_workflow(mode="rename", path_map=[mapping])
+        self.assertEqual(statuses(payload, "rename"), ["renamed", "invalid_row"])
+        self.assertTrue(Path(elsewhere).exists())
+        self.assertEqual(self.book.read_bytes(), before)
+        _, payload, _ = self.run_workflow(mode="rename", apply=False,
+                                          path_map=[f"{self.root.anchor}={self.root}"])
+        self.assertTrue(payload == {} or payload["rename_results"][0]["source_path"].startswith(str(self.root)))
+
+
 def save_as_excel_would(path, cell, text):
     """Give a formula cell the saved text result that openpyxl itself cannot write."""
     with zipfile.ZipFile(path) as book:

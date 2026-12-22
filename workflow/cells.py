@@ -5,6 +5,8 @@ from __future__ import annotations
 import math
 import os
 
+from dedupe.settings import EXTS
+
 EXECUTE_STATUS_VALUES = {"run", "ready", "queued", "queue", "selected", "go", "yes", "approved"}
 
 
@@ -73,10 +75,11 @@ def sanitize_filename(name: str) -> str:
 
 
 def split_ext(name: str, default_ext: str) -> tuple[str, str]:
+    """A dot is part of the name ("Xmas 12.05.1998") unless what follows is a video extension."""
     raw = sanitize_filename(name)
     base, ext = os.path.splitext(raw)
-    if ext:
-        return base or raw, ext
+    if base and ext.lower() in EXTS | {".ts", ".webm"}:
+        return base, ext
     return raw, default_ext
 
 

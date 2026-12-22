@@ -102,7 +102,10 @@ def run_workflow(
 
     # Everything is read before the first save, which would drop saved formula values.
     sheets = read_sheets(str(workbook), [*RENAME_SHEETS, "Remux_Plan", "Remux_Short", "Edit_Plan"])
-    ensure_edit_plan_sheet(str(workbook))
+    # A dry run changes nothing, and a mapped run works on copies the workbook must not record.
+    record = apply and not path_maps
+    if record and mode in {"edit", "all"}:
+        ensure_edit_plan_sheet(str(workbook))
 
     # The manifest is written before each workbook save: it is the record of what changed
     # on disk if that save fails.
@@ -120,7 +123,7 @@ def run_workflow(
                 )
             finally:
                 save_manifest()
-                if apply:
+                if record:
                     update_after_renames(str(workbook), payload["rename_results"])
             _note_renames(renames, payload["rename_results"])
 
@@ -140,7 +143,7 @@ def run_workflow(
                 )
             finally:
                 save_manifest()
-                if apply:
+                if record:
                     mark_done(str(workbook), payload["remux_results"], "remuxed")
 
         if mode in {"edit", "all"}:
@@ -153,7 +156,7 @@ def run_workflow(
                 )
             finally:
                 save_manifest()
-                if apply:
+                if record:
                     mark_done(str(workbook), payload["edit_results"], "edited")
     finally:
         save_manifest()
@@ -174,7 +177,8 @@ def main() -> int:
     parser.add_argument("--output-root", default=str(Path("Other") / "remux_output"))
     parser.add_argument("--cache-path", default=VIDEO_HASH_STORE_PATH)
     parser.add_argument("--manifest", default=str(Path("reports") / "workflow_run_manifest.json"))
-    parser.add_argument("--path-map", action="append", default=[], help="Prefix remap OLD=NEW for safe test runs.")
+    parser.add_argument("--path-map", action="append", default=[], help="Prefix remap OLD=NEW for safe test runs. Rows outside every OLD are refused "
+                             "and the workbook is left alone.")
     args = parser.parse_args()
     return run_workflow(
         workbook=args.workbook,
