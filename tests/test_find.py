@@ -1,10 +1,11 @@
 """The duplicate scans: pair order, folder listing, unreadable files and reports."""
 
 import os
-import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
+
+import pandas as pd
 
 from find_helpers import FakeStore, VideoFolders, noise, timed
 
@@ -57,3 +58,26 @@ class FolderTests(VideoFolders):
         for path in paths:
             os.utime(path, (1_000_000, 1_000_000))
         self.assertEqual(file_identities(paths), {p: p for p in paths})
+
+
+class UnreadableTests(VideoFolders):
+    def test_an_unreadable_video_is_skipped_and_listed_in_the_report(self):
+        for name in ("a/tape_a.mp4", "a/broken.mp4", "a/unreadable.mp4", "b/tape_b.mp4"):
+            self.video(name)
+        for mode in ("timeline", "audio", "anchors"):
+            with self.subTest(mode=mode):
+                report = self.root / f"{mode}.xlsx"
+                found = self.scan(FakeStore(), [self.root / "a", self.root / "b"], mode,
+                                  export_report=True, report_path=str(report))
+                self.assertEqual([Path(p).name for p in found["file_a"]], ["tape_a.mp4"])
+                sheet = pd.read_excel(report, sheet_name="Unreadable")
+                self.assertEqual([Path(p).name for p in sheet["path"]], ["broken.mp4", "unreadable.mp4"])
+
+    def test_pairs_skipped_for_memory_are_listed_in_the_report(self):
+        self.video("a/tape_a.mp4")
+        self.video("b/tape_b.mp4")
+        report = self.root / "timeline.xlsx"
+        with patch("dedupe.pair_match.audio_match_offset", side_effect=MemoryError):
+            self.scan(FakeStore(), [self.root / "a", self.root / "b"], "timeline",
+                      export_report=True, report_path=str(report))
+        self.assertEqual(len(pd.read_excel(report, sheet_name="Skipped Pairs")), 1)

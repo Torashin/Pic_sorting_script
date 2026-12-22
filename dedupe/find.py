@@ -12,6 +12,7 @@ from dedupe.audio_mode import run_audio
 from dedupe.pairs import focus_set
 from dedupe.report_files import export_excel
 from dedupe.scan_config import AudioConfig, ScanRun, TimelineConfig, from_prefixed
+from dedupe.scan_report import append_sheets, unreadable_sheet
 from dedupe.settings import (
     ALIGN_OFFSET_LIMIT_S,
     ALIGN_THRESHOLD,
@@ -179,6 +180,7 @@ def find_video_duplicates(
     run = ScanRun(
         tasks=tasks,
         same_file=same_file,
+        unreadable=unreadable,
         self_compare=self_compare,
         # With exactly two folders, folder 0 goes on the A side.
         prefer_folder=0 if len(directories) == 2 else None,
@@ -238,4 +240,5 @@ def list_videos_missing_duplicates(
 
     out_df = pd.DataFrame({"missing_in_folder_b": missing})
     export_excel(out_df, report_path)
+    append_sheets(report_path, [unreadable_sheet(matches_df.attrs.get("unreadable", {}))], "missing")
     return out_df

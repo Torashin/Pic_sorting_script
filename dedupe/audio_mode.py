@@ -94,7 +94,11 @@ def _load_entries(run: ScanRun, cfg: AudioConfig, debug_paths: set[str]):
     hits = 0
     reasons: Counter = Counter()
     for done, (path, fid) in enumerate(run.tasks, 1):
-        audio = vhs.get_audio_fingerprint(path, rms_thresh_db=cfg.rms_thresh_db)
+        try:
+            audio = vhs.get_audio_fingerprint(path, rms_thresh_db=cfg.rms_thresh_db)
+        except (RuntimeError, OSError) as e:
+            run.skip_file(path, e)
+            continue
         if audio.get("cache_hit"):
             hits += 1
         else:
@@ -113,7 +117,7 @@ def _load_entries(run: ScanRun, cfg: AudioConfig, debug_paths: set[str]):
         if os.path.normpath(path) in debug_paths and not entries[-1]["seq"]:
             print(f"[audio-debug] Empty audio fingerprints for {path}", flush=True)
 
-    print(f"[audio-cache] actual: hits={hits}, rebuilt={max(0, total - hits)}", flush=True)
+    print(f"[audio-cache] actual: hits={hits}, rebuilt={len(entries) - hits}", flush=True)
     if reasons:
         print(f"[audio-cache] rebuild reasons: {reasons_text(reasons)}", flush=True)
     # Persist rebuilt fingerprints before the long pair-evaluation stage.
@@ -141,7 +145,7 @@ def _row(a: dict, b: dict, offset_s: float | None, votes: int, overlap_s: float)
     }
 
 
-def _evaluate(entries: list[dict], pairs: list, cfg: AudioConfig, workers: int, debug: set) -> list[dict]:
+def _evaluate(entries: list[dict], run: ScanRun, pairs: list, cfg: AudioConfig, workers: int, debug: set) -> list[dict]:
     params = cfg.matcher_params(
         total_bits=2 * AUDIO_N_BANDS - 1,
         hop_s=AUDIO_HOP_S,
@@ -152,14 +156,13 @@ def _evaluate(entries: list[dict], pairs: list, cfg: AudioConfig, workers: int, 
     tick = max(1, total // 10)
     chunksize = 8 if total <= 5_000 else 16 if total <= 20_000 else 32
     rows: list[dict] = []
-    mem_limited = 0
     t0 = last_status_t = time.time()
     results = iter_pair_results("audio", pairs, entries, params, workers=workers, chunksize=chunksize)
     for n, ((i, j, ok, offset_s, votes, overlap_s), seconds) in enumerate(results, 1):
-        if votes < 0:
-            mem_limited += 1
-            continue
         a, b = entries[i], entries[j]
+        if votes < 0:
+            run.skipped_pairs.append([a["path"], b["path"]])
+            continue
         if (a["path"], b["path"]) in debug:
             print(f"[audio-debug] {a['path']} | {b['path']} seqs={len(a['seq'])}/{len(b['seq'])} "
                   f"offset={offset_s} votes={votes} overlap_s={overlap_s} ok={ok}", flush=True)
@@ -172,8 +175,8 @@ def _evaluate(entries: list[dict], pairs: list, cfg: AudioConfig, workers: int, 
         elif seconds is not None and seconds > 8.0:
             print(f"[progress] audio {n}/{total} - slow pair {seconds:.1f}s - "
                   f"{eta_text(n, total, now - t0)}", flush=True)
-    if mem_limited > 0:
-        print(f"[audio] memory-limited pairs skipped: {mem_limited}", flush=True)
+    if run.skipped_pairs:
+        print(f"[audio] memory-limited pairs skipped: {len(run.skipped_pairs)}", flush=True)
     return rows
 
 
@@ -195,7 +198,7 @@ def run_audio(run: ScanRun, cfg: AudioConfig) -> pd.DataFrame:
     print(f"[audio] candidate pairs: {len(pairs)} "
           f"(skipped empty={skipped['empty']}, ratio={skipped['ratio']}, hashset={skipped['hashset']}, "
           f"focus_a={skipped['focus_a']}, focus_b={skipped['focus_b']})", flush=True)
-    rows = _evaluate(entries, pairs, cfg, workers, debug)
+    rows = _evaluate(entries, run, pairs, cfg, workers, debug)
     df = pd.DataFrame(rows, columns=COLUMNS)
     return write_report(df, run, label="audio", sheets=(
         Sheet("No Audio", ["file_path"], sorted(no_audio), "file(s) have no audio; listed in 'No Audio' sheet."),

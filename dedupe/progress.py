@@ -26,10 +26,15 @@ def miss_reason(state: dict) -> str:
 
 def print_cache_plan(label: str, paths: list[str], inspect) -> int:
     """Say how many files are already cached; return how many must be computed."""
-    states = [inspect(path) for path in paths]
+    states = []
+    for path in paths:
+        try:
+            states.append(inspect(path))
+        except OSError:
+            pass  # reported when the scan reads the file
     reasons = Counter(miss_reason(s) for s in states if not s.get("cache_hit"))
     to_compute = sum(reasons.values())
-    print(f"[{label}-cache] plan: cached={len(paths) - to_compute}, to_compute={to_compute}", flush=True)
+    print(f"[{label}-cache] plan: cached={len(states) - to_compute}, to_compute={to_compute}", flush=True)
     if reasons:
         print(f"[{label}-cache] plan reasons: {reasons_text(reasons)}", flush=True)
     return to_compute

@@ -82,12 +82,16 @@ def _load_entries(run: ScanRun, cfg: TimelineConfig):
     hits = 0
     reasons: Counter = Counter()
     for done, (path, fid) in enumerate(run.tasks, 1):
-        state = inspect(path)
+        try:
+            state = inspect(path)
+            timeline, _trim = vhs.get_timeline(path, step_s=TIMELINE_STEP_S)
+        except (RuntimeError, OSError) as e:
+            run.skip_file(path, e)
+            continue
         if state.get("cache_hit"):
             hits += 1
         else:
             reasons[miss_reason(state)] += 1
-        timeline, _trim = vhs.get_timeline(path, step_s=TIMELINE_STEP_S)
         if not timeline:
             no_timeline.append([path])
         entries.append(_load_entry(path, fid, timeline, cfg, low_info))
@@ -100,7 +104,7 @@ def _load_entries(run: ScanRun, cfg: TimelineConfig):
             print(f"[progress] timeline fingerprints {done}/{total} ({percent(done, total)}%) - "
                   f"{eta_text(done, total, now - t0)}", flush=True)
 
-    print(f"[timeline-cache] actual: hits={hits}, rebuilt={max(0, total - hits)}", flush=True)
+    print(f"[timeline-cache] actual: hits={hits}, rebuilt={len(entries) - hits}", flush=True)
     if reasons:
         print(f"[timeline-cache] rebuild reasons: {reasons_text(reasons)}", flush=True)
     vhs.save_if_dirty()
@@ -124,7 +128,7 @@ def _speeds(cfg: TimelineConfig) -> tuple[float, float, int]:
     return ratio_min, ratio_max, steps
 
 
-def _evaluate(entries: list[dict], pairs: list, cfg: TimelineConfig, workers: int) -> TimelineScorer:
+def _evaluate(entries: list[dict], run: ScanRun, pairs: list, cfg: TimelineConfig, workers: int) -> TimelineScorer:
     speeds = _speeds(cfg)
     params = cfg.matcher_params(total_bits=TOTAL_BITS, hop_s=TIMELINE_STEP_S, speeds=speeds)
     scorer = TimelineScorer(entries, cfg, speeds)
@@ -134,6 +138,9 @@ def _evaluate(entries: list[dict], pairs: list, cfg: TimelineConfig, workers: in
     t0 = last_status_t = time.time()
     results = iter_pair_results("timeline", pairs, entries, params, workers=workers, chunksize=chunksize)
     for n, (result, _seconds) in enumerate(results, 1):
+        i, j, _ok, _offset_s, votes, _overlap_s = result
+        if votes < 0:
+            run.skipped_pairs.append([entries[i]["path"], entries[j]["path"]])
         scorer.add(*result)
         now = time.time()
         if n % tick == 0 or n == total or (now - last_status_t) >= 10.0:
@@ -144,6 +151,8 @@ def _evaluate(entries: list[dict], pairs: list, cfg: TimelineConfig, workers: in
     if scorer.rescue_attempted > 0:
         print(f"[timeline] postfit rescue: accepted {scorer.rescue_accepted}/{scorer.rescue_attempted} "
               f"near-miss pair(s)", flush=True)
+    if run.skipped_pairs:
+        print(f"[timeline] memory-limited pairs skipped: {len(run.skipped_pairs)}", flush=True)
     return scorer
 
 
@@ -155,7 +164,7 @@ def run_timeline(run: ScanRun, cfg: TimelineConfig) -> pd.DataFrame:
     print(f"[timeline] candidate pairs: {len(pairs)} "
           f"(skipped empty={skipped['empty']}, ratio={skipped['ratio']}, "
           f"focus={skipped['focus_b']}, focus_a={skipped['focus_a']})", flush=True)
-    scorer = _evaluate(entries, pairs, cfg, workers)
+    scorer = _evaluate(entries, run, pairs, cfg, workers)
     df = pd.DataFrame(scorer.rows, columns=COLUMNS)
     return write_report(df, run, label="timeline", sheets=(
         Sheet("No Timeline", ["file_path"], sorted(no_timeline),

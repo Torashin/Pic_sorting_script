@@ -23,14 +23,14 @@ def timed(hashes):
 class FakeStore:
     """
     Stands in for VideoHashStore. Every file holds the same footage, so any two
-    match; reading a file with "broken" in its name fails.
+    match; reading "broken" or "unreadable" files fails, the latter only here.
     """
 
     def __init__(self):
         self.footage = noise(600, 64)
 
     def _check(self, path):
-        if "broken" in Path(path).name:
+        if Path(path).stem in ("broken", "unreadable"):
             raise RuntimeError("Cannot open video")
 
     def inspect_timeline_cache(self, path, **_):

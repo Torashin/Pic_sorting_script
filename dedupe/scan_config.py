@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, field, fields
 
 
 @dataclass
@@ -18,6 +18,14 @@ class ScanRun:
     open_report: bool
     # path -> first path listed for the same file on disk
     same_file: dict[str, str]
+    # File or folder -> why it could not be read.
+    unreadable: dict[str, str] = field(default_factory=dict)
+    # Pairs left unjudged for lack of memory.
+    skipped_pairs: list[list[str]] = field(default_factory=list)
+
+    def skip_file(self, path: str, reason: object) -> None:
+        print(f"[find_video_duplicates] Skipping unreadable {path}: {reason}", flush=True)
+        self.unreadable[path] = str(reason)
 
     def is_same_file(self, a: str, b: str) -> bool:
         return self.same_file.get(a, a) == self.same_file.get(b, b)

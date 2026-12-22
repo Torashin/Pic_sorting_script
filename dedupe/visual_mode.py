@@ -40,12 +40,13 @@ class VisualConfig:
     use_gpu: bool
 
 
-def _process_video(task: tuple[str, int], *, need_legacy: bool) -> VisualFile | None:
+def _process_video(task: tuple[str, int], run: ScanRun, *, need_legacy: bool) -> VisualFile | None:
     """Read one file's duration and size, plus its legacy hashes when the mode needs them."""
     path, fid = task
     try:
         cap = cv2.VideoCapture(path)
         if not cap.isOpened():
+            run.skip_file(path, "cannot open the video")
             return None
         fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
         cnt = cap.get(cv2.CAP_PROP_FRAME_COUNT) or 1
@@ -54,11 +55,12 @@ def _process_video(task: tuple[str, int], *, need_legacy: bool) -> VisualFile | 
         avg_hex, seq = VideoHashStore().get(path) if need_legacy else (None, None)
         return VisualFile(path, fid, size, cnt / fps, avg_hex, seq)
     except Exception as e:
-        print(f"[find_video_duplicates] ERROR processing {path}: {e}", flush=True)
+        run.skip_file(path, e)
         return None
 
 
-def _load_files(tasks: list[tuple[str, int]], need_legacy: bool) -> list[VisualFile]:
+def _load_files(run: ScanRun, need_legacy: bool) -> list[VisualFile]:
+    tasks = run.tasks
     total = len(tasks)
     tick = max(1, total // 10)
     print(f"[stage] metadata scan - need_legacy={need_legacy} - {total} file(s)")
@@ -66,7 +68,7 @@ def _load_files(tasks: list[tuple[str, int]], need_legacy: bool) -> list[VisualF
     files = []
     with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
         # Keep file order: matching and report order must not depend on which file finishes first.
-        results = pool.map(lambda t: _process_video(t, need_legacy=need_legacy), tasks)
+        results = pool.map(lambda t: _process_video(t, run, need_legacy=need_legacy), tasks)
         for done, found in enumerate(results, 1):
             if found:
                 files.append(found)
@@ -76,8 +78,10 @@ def _load_files(tasks: list[tuple[str, int]], need_legacy: bool) -> list[VisualF
     return files
 
 
-def _precompute_anchors(paths: list[str]) -> dict[int, dict]:
+def _precompute_anchors(files: list[VisualFile], run: ScanRun) -> tuple[list[VisualFile], dict[int, dict]]:
+    """Return the files whose anchors could be read, and their anchors by index."""
     vhs = VideoHashStore()
+    paths = [f.path for f in files]
     total = len(paths)
     print(f"[stage] inspecting anchors cache for {total} file(s)", flush=True)
     to_compute = print_cache_plan(
@@ -103,7 +107,10 @@ def _precompute_anchors(paths: list[str]) -> dict[int, dict]:
             done, pending = concurrent.futures.wait(pending, timeout=10.0,
                                                     return_when=concurrent.futures.FIRST_COMPLETED)
             for fut in done:
-                anchors[futures[fut]] = fut.result()
+                try:
+                    anchors[futures[fut]] = fut.result()
+                except (RuntimeError, OSError) as e:
+                    run.skip_file(paths[futures[fut]], e)
                 done_count += 1
             now = time.time()
             if now >= next_save_t:
@@ -116,7 +123,8 @@ def _precompute_anchors(paths: list[str]) -> dict[int, dict]:
                       flush=True)
                 last_print = now
     vhs.save_if_dirty()
-    return anchors
+    read = sorted(anchors)
+    return [files[i] for i in read], {new: anchors[old] for new, old in enumerate(read)}
 
 
 def _all_pairs(files: list[VisualFile], run: ScanRun) -> set[tuple[int, int]]:
@@ -201,8 +209,10 @@ def _evaluate(files: list[VisualFile], pairs, distances: dict, anchors: dict, cf
 
 
 def run_visual(run: ScanRun, cfg: VisualConfig) -> pd.DataFrame:
-    files = _load_files(run.tasks, need_legacy=cfg.mode in ("legacy", "both"))
-    anchors = _precompute_anchors([f.path for f in files]) if cfg.mode in ("anchors", "both") else {}
+    files = _load_files(run, need_legacy=cfg.mode in ("legacy", "both"))
+    anchors = {}
+    if cfg.mode in ("anchors", "both"):
+        files, anchors = _precompute_anchors(files, run)
     if cfg.mode == "anchors":
         pairs, distances = _all_pairs(files, run), {}
     else:

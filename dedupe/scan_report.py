@@ -45,10 +45,18 @@ def append_sheets(report_path: str, sheets: list[Sheet], label: str) -> None:
         print(f"[{label}] Failed to write {label} diagnostics sheets: {e}", flush=True)
 
 
-def write_report(df: pd.DataFrame, run: ScanRun, *, label: str = "", sheets: tuple[Sheet, ...] = ()) -> pd.DataFrame:
+def unreadable_sheet(unreadable: dict[str, str]) -> Sheet:
+    return Sheet("Unreadable", ["path", "reason"], [list(item) for item in sorted(unreadable.items())],
+                 "file(s) or folder(s) could not be read; listed in 'Unreadable' sheet.", {"B": 60})
+
+
+def write_report(df: pd.DataFrame, run: ScanRun, *, label: str = "find_video_duplicates", sheets: tuple[Sheet, ...] = ()) -> pd.DataFrame:
     if run.export_report:
         export_excel(df, run.report_path)
-        append_sheets(run.report_path, list(sheets), label)
+        skipped = Sheet("Skipped Pairs", ["file_a", "file_b"], run.skipped_pairs,
+                        "pair(s) skipped for lack of memory; listed in 'Skipped Pairs' sheet.", {"B": 80})
+        append_sheets(run.report_path, [*sheets, unreadable_sheet(run.unreadable), skipped], label)
+    df.attrs["unreadable"] = dict(run.unreadable)
     print(f"[find_video_duplicates] Done in {format_duration_auto(time.time() - run.t0)} - "
           f"{len(df)} pairs {'saved' if run.export_report else 'found'}", flush=True)
     if run.export_report and run.open_report:
