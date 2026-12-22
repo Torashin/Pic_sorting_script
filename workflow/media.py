@@ -185,6 +185,9 @@ def _keyframe_packets(path: str, start_time: float) -> list[VideoPacket]:
 SEEK_NUDGES_S = (0.001, 0.15, -0.15, 0.3, 0.6, -0.5, -1.5, -5.0)
 
 
+END_MARGIN_S = 0.001
+
+
 def _seek_for_keyframe(path: str, start_time: float, keys: list[VideoPacket], wanted: int) -> tuple[float | None, float]:
     """
     Return (-ss value, time the copied video then starts at) for keys[wanted], or for the
@@ -270,7 +273,6 @@ def remux_clip_lossless(
     end_s: float,
     start_keyframe_mode: str = "cover",
     end_keyframe_mode: str = "cover",
-    overwrite: bool = True,
 ) -> KeyframeAlignedClip:
     input_path = str(input_path)
     output_path = str(output_path)
@@ -287,13 +289,14 @@ def remux_clip_lossless(
         "ffmpeg",
         "-hide_banner",
         "-nostdin",
-        "-y" if overwrite else "-n",
+        "-y",
         # MPEG program streams leave some timestamps out, which Matroska cannot store.
         "-fflags",
         "+genpts",
         *seek,
         "-to",
-        f"{aligned.remux_end_s:.6f}",
+        # Without a margin, rounding lets in the keyframe at the end, which belongs to the next part.
+        f"{aligned.remux_end_s - END_MARGIN_S:.6f}",
         "-i",
         input_path,
         "-map",
@@ -310,12 +313,7 @@ def remux_clip_lossless(
     return aligned
 
 
-def concat_clips_lossless(
-    input_paths: list[str],
-    output_path: str,
-    *,
-    overwrite: bool = True,
-) -> None:
+def concat_clips_lossless(input_paths: list[str], output_path: str) -> None:
     if not input_paths:
         raise ValueError("concat_clips_lossless requires at least one input path")
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
@@ -329,7 +327,7 @@ def concat_clips_lossless(
             "ffmpeg",
             "-hide_banner",
             "-nostdin",
-            "-y" if overwrite else "-n",
+            "-y",
             "-f",
             "concat",
             "-safe",

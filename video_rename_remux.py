@@ -137,7 +137,6 @@ def run_workflow(
                     payload["rename_results"],
                     cache_path=cache_path,
                     apply_changes=bool(apply),
-                    overwrite=bool(overwrite),
                 )
             finally:
                 save_manifest()

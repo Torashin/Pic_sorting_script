@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import os
 import shutil
 import tempfile
@@ -37,7 +38,6 @@ def execute_rename_actions(
     *,
     cache_path: str | None,
     apply_changes: bool,
-    overwrite: bool,
 ) -> None:
     """Append one result per action, so the caller keeps them if the run is interrupted."""
     vhs = _open_hash_store(cache_path) if apply_changes else None
@@ -99,13 +99,14 @@ def _partial_path(target: Path) -> Path:
     return target.with_name(f"{target.stem}.partial{target.suffix}")
 
 
-def _write_whole(target: Path, build) -> None:
+def _write_whole(target: Path, build):
     """Call build(path) and give the file its real name only once it is complete."""
     target.parent.mkdir(parents=True, exist_ok=True)
     partial = _partial_path(target)
     try:
-        build(partial)
+        built = build(partial)
         os.replace(partial, target)
+        return built
     finally:
         partial.unlink(missing_ok=True)
 
@@ -121,7 +122,7 @@ def _plan_cut(action: RemuxAction) -> KeyframeAlignedClip:
     )
 
 
-def _cut(action: RemuxAction, output_path: str) -> KeyframeAlignedClip:
+def _cut(action: RemuxAction, output_path: str | Path) -> KeyframeAlignedClip:
     return remux_clip_lossless(
         action.read_path,
         output_path,
@@ -129,7 +130,6 @@ def _cut(action: RemuxAction, output_path: str) -> KeyframeAlignedClip:
         end_s=action.end_s,
         start_keyframe_mode=action.start_keyframe_mode,
         end_keyframe_mode=action.end_keyframe_mode,
-        overwrite=True,
     )
 
 
@@ -164,7 +164,6 @@ def execute_remux_actions(
         status = "planned"
         message = ""
         aligned: KeyframeAlignedClip | None = None
-        cuts: list[KeyframeAlignedClip] = []
         if action.problem:
             status, message = "invalid_row", action.problem
         elif not Path(action.read_path).exists():
@@ -176,8 +175,7 @@ def execute_remux_actions(
         else:
             try:
                 if apply_changes:
-                    _write_whole(target, lambda path: cuts.append(_cut(action, str(path))))
-                    aligned = cuts[0]
+                    aligned = _write_whole(target, functools.partial(_cut, action))
                     status = "remuxed"
                 else:
                     aligned = _plan_cut(action)

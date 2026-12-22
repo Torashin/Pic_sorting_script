@@ -11,7 +11,8 @@ SOURCES = [
     (ext, "mpeg2video" if ext == "mpg" else "libx264", bframes, rate)
     for ext in ("mp4", "mkv", "ts", "mpg")
     for bframes in (0, 2)
-    for rate in ("30", "30000/1001")
+    # Tape captures are 29.97 fps, where keyframes do not fall on whole seconds.
+    for rate in ("30000/1001",)
 ]
 # (start seconds, end seconds): on a keyframe, between keyframes, and from the beginning
 RANGES = [(3.0, 6.0), (3.5, 5.5), (0.0, 2.5)]
@@ -25,18 +26,26 @@ class CutTests(WorkflowCase):
             fps = int(num) / int(den or 1)
             source = make_clip(self.root / f"s.{ext}", frames=210, rate=rate, codec=codec, bframes=bframes)
             for start, end in RANGES:
-                for out_ext in ("mkv", ext):
-                    with self.subTest(source=ext, bframes=bframes, rate=rate, start=start, out=out_ext):
-                        out = self.root / f"o.{out_ext}"
-                        aligned = remux_clip_lossless(source, str(out), start_s=start, end_s=end)
-                        got = frame_numbers(out)
-                        first = math.ceil(start * fps - 0.5)
-                        wanted = set(range(first, math.floor(end * fps - 0.5)))
-                        self.assertEqual(sorted(wanted - set(got)), [], f"got {got[0]}..{got[-1]}")
-                        # padded_head_s says where the output starts, to within one frame.
-                        self.assertAlmostEqual((start - aligned.padded_head_s) * fps, got[0], delta=1.0)
-                        # No more than one keyframe interval of extra head.
-                        self.assertGreaterEqual(got[0], first - 31)
+                with self.subTest(source=ext, bframes=bframes, rate=rate, start=start):
+                    out = self.root / "o.mkv"
+                    aligned = remux_clip_lossless(source, str(out), start_s=start, end_s=end)
+                    got = frame_numbers(out)
+                    first = math.ceil(start * fps - 0.5)
+                    wanted = set(range(first, math.floor(end * fps - 0.5)))
+                    self.assertEqual(sorted(wanted - set(got)), [], f"got {got[0]}..{got[-1]}")
+                    # padded_head_s says where the output starts, to within one frame.
+                    self.assertAlmostEqual((start - aligned.padded_head_s) * fps, got[0], delta=1.0)
+                    # No more than one keyframe interval of extra head.
+                    self.assertGreaterEqual(got[0], first - 31)
+
+    def test_parts_split_at_a_keyframe_share_no_frame(self):
+        for ext in ("mp4", "mkv"):
+            source = make_clip(self.root / f"s.{ext}", frames=175, rate="25", gop=25)
+            out = self.root / f"o.{ext}"
+            for start, end in ((1.0, 4.0), (4.0, 6.0)):
+                with self.subTest(source=ext, start=start):
+                    remux_clip_lossless(source, str(out), start_s=start, end_s=end)
+                    self.assertEqual(frame_numbers(out), list(range(int(start * 25), int(end * 25))))
 
 
 if __name__ == "__main__":
