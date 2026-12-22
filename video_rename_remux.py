@@ -13,8 +13,12 @@ from pathlib import Path
 from typing import Iterable
 
 import openpyxl
+import PySimpleGUI as sg
 
-import video_dedupe as vd
+from dedupe.hash_store import VideoHashStore
+from dedupe.report_files import backup_reports
+from dedupe.settings import VIDEO_HASH_STORE_PATH
+from dedupe.workbook_state import EDIT_PLAN_SHEET_COLUMNS
 from run_settings import load_run_settings
 
 
@@ -525,15 +529,15 @@ def _save_workbook(path: Path, wb: openpyxl.Workbook, *, backup_label: str) -> N
     while True:
         try:
             if not prewrite_backup_done and path.exists():
-                vd._backup_reports([str(path)], label=backup_label)
+                backup_reports([str(path)], label=backup_label)
                 prewrite_backup_done = True
             if refresh_backup_before_retry and path.exists():
-                vd._backup_reports([str(path)], label="retry")
+                backup_reports([str(path)], label="retry")
                 refresh_backup_before_retry = False
             wb.save(path)
             return
         except PermissionError:
-            choice = vd.sg.popup_yes_no(
+            choice = sg.popup_yes_no(
                 f"Can't write to file:\n{path}\n\nIt might be open in Excel.\n\nRetry?",
                 title="Workflow Save Failed",
                 keep_on_top=True,
@@ -662,12 +666,12 @@ def _apply_path_maps(path: str, mappings: list[tuple[str, str]]) -> str:
     return best[1] if best else raw
 
 
-def _open_hash_store(cache_path: str | None) -> vd.VideoHashStore:
-    desired = os.path.abspath(cache_path or vd.VIDEO_HASH_STORE_PATH)
-    current = getattr(vd.VideoHashStore, "_inst", None)
+def _open_hash_store(cache_path: str | None) -> VideoHashStore:
+    desired = os.path.abspath(cache_path or VIDEO_HASH_STORE_PATH)
+    current = getattr(VideoHashStore, "_inst", None)
     if current is not None and os.path.abspath(getattr(current, "path", "")) != desired:
-        vd.VideoHashStore._inst = None
-    return vd.VideoHashStore(desired)
+        VideoHashStore._inst = None
+    return VideoHashStore(desired)
 
 
 def _iter_sheet_rows(ws) -> Iterable[tuple[int, dict[str, object]]]:
@@ -1220,15 +1224,15 @@ def _ensure_edit_plan_sheet(workbook_path: str) -> None:
         ws = wb["Edit_Plan"]
         existing_headers = [ws.cell(row=1, column=i).value for i in range(1, ws.max_column + 1)]
         normalized = [_safe_text(h) for h in existing_headers]
-        if normalized == list(vd.EDIT_PLAN_SHEET_COLUMNS):
+        if normalized == list(EDIT_PLAN_SHEET_COLUMNS):
             return
         # Preserve existing cell values by rebuilding the sheet with the canonical header order.
         rows: list[dict[str, object]] = []
         header_map = {str(h): idx + 1 for idx, h in enumerate(existing_headers) if h is not None}
         for row_idx in range(2, ws.max_row + 1):
-            payload = {col: "" for col in vd.EDIT_PLAN_SHEET_COLUMNS}
+            payload = {col: "" for col in EDIT_PLAN_SHEET_COLUMNS}
             has_any = False
-            for col in vd.EDIT_PLAN_SHEET_COLUMNS:
+            for col in EDIT_PLAN_SHEET_COLUMNS:
                 cidx = header_map.get(col)
                 if cidx is None:
                     continue
@@ -1239,14 +1243,14 @@ def _ensure_edit_plan_sheet(workbook_path: str) -> None:
                 rows.append(payload)
         del wb["Edit_Plan"]
         ws = wb.create_sheet("Edit_Plan")
-        for col_idx, header in enumerate(vd.EDIT_PLAN_SHEET_COLUMNS, start=1):
+        for col_idx, header in enumerate(EDIT_PLAN_SHEET_COLUMNS, start=1):
             ws.cell(row=1, column=col_idx).value = header
         for row_idx, payload in enumerate(rows, start=2):
-            for col_idx, header in enumerate(vd.EDIT_PLAN_SHEET_COLUMNS, start=1):
+            for col_idx, header in enumerate(EDIT_PLAN_SHEET_COLUMNS, start=1):
                 ws.cell(row=row_idx, column=col_idx).value = payload.get(header, "")
     else:
         ws = wb.create_sheet("Edit_Plan")
-        for col_idx, header in enumerate(vd.EDIT_PLAN_SHEET_COLUMNS, start=1):
+        for col_idx, header in enumerate(EDIT_PLAN_SHEET_COLUMNS, start=1):
             ws.cell(row=1, column=col_idx).value = header
     _save_workbook(Path(workbook_path), wb, backup_label="workflow")
 
@@ -1259,7 +1263,7 @@ def run_workflow(
     overwrite: bool = False,
     include_short: bool = False,
     output_root: str = str(Path("Other") / "remux_output"),
-    cache_path: str = vd.VIDEO_HASH_STORE_PATH,
+    cache_path: str = VIDEO_HASH_STORE_PATH,
     manifest: str | None = str(Path("reports") / "workflow_run_manifest.json"),
     path_map: list[str] | None = None,
 ) -> int:
@@ -1350,7 +1354,7 @@ def main() -> int:
     parser.add_argument("--overwrite", action="store_true", help="Allow remux outputs to overwrite existing files.")
     parser.add_argument("--include-short", action="store_true", help="Include Remux_Short rows as well as Remux_Plan.")
     parser.add_argument("--output-root", default=str(Path("Other") / "remux_output"))
-    parser.add_argument("--cache-path", default=vd.VIDEO_HASH_STORE_PATH)
+    parser.add_argument("--cache-path", default=VIDEO_HASH_STORE_PATH)
     parser.add_argument("--manifest", default=str(Path("reports") / "workflow_run_manifest.json"))
     parser.add_argument("--path-map", action="append", default=[], help="Prefix remap OLD=NEW for safe test runs.")
     args = parser.parse_args()

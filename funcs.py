@@ -283,14 +283,14 @@ class FileObject:
     @property
     def video_hash(self):
         if self._video_hash is None:
-            from video_dedupe import VideoHashStore
+            from dedupe.hash_store import VideoHashStore
             self._video_hash, self._video_seq_hash = VideoHashStore().get(self.abs_path)
         return self._video_hash
 
     @property
     def video_seq_hash(self):
         if self._video_seq_hash is None:
-            from video_dedupe import VideoHashStore
+            from dedupe.hash_store import VideoHashStore
             self._video_hash, self._video_seq_hash = VideoHashStore().get(self.abs_path)
         return self._video_seq_hash
 

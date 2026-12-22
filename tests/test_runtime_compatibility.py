@@ -18,7 +18,9 @@ from pillow_heif import register_heif_opener
 import audio_processing
 import funcs
 import main
-import video_dedupe as vd
+from dedupe.frames import sample_hashes_with_times, sample_timeline_hashes
+from dedupe.hashing import hex_to_vec
+from dedupe.report_files import export_excel
 
 
 class RuntimeCompatibilityTests(unittest.TestCase):
@@ -86,8 +88,8 @@ class RuntimeCompatibilityTests(unittest.TestCase):
             self.assertEqual(imagehash.phash(restored), imagehash.phash(original))
 
     def test_faiss_search_with_numpy_2(self):
-        vectors = np.stack([vd._hex_to_vec("0000000000000000"),
-                            vd._hex_to_vec("ffffffffffffffff")]).astype(np.float32)
+        vectors = np.stack([hex_to_vec("0000000000000000"),
+                            hex_to_vec("ffffffffffffffff")]).astype(np.float32)
         index = faiss.IndexFlatL2(vectors.shape[1])
         index.add(vectors)
         distances, ids = index.search(vectors, 1)
@@ -97,7 +99,7 @@ class RuntimeCompatibilityTests(unittest.TestCase):
     def test_project_excel_export_and_read(self):
         path = self.root / "report.xlsx"
         frame = pd.DataFrame({"path": ["sample.mp4"], "duration_s": [12.5]})
-        vd.export_excel(frame, str(path))
+        export_excel(frame, str(path))
         restored = pd.read_excel(path)
         self.assertEqual(restored["path"].tolist(), ["sample.mp4"])
         # The exporter formats seconds as Excel elapsed time.
@@ -114,8 +116,8 @@ class RuntimeCompatibilityTests(unittest.TestCase):
             "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac", str(path),
         ], check=True, capture_output=True, timeout=30)
         self.assertAlmostEqual(audio_processing.ffprobe_duration_seconds(str(path)), 3, delta=0.2)
-        self.assertTrue(vd._sample_hashes_with_times(str(path)))
-        hashes = vd.sample_timeline_hashes(str(path), trim=(0, 0), min_bitcount=0, max_bitcount=64)
+        self.assertTrue(sample_hashes_with_times(str(path)))
+        hashes = sample_timeline_hashes(str(path), trim=(0, 0), min_bitcount=0, max_bitcount=64)
         self.assertTrue(hashes)
         self.assertTrue(all(len(hash_bytes) == 8 for _, hash_bytes in hashes))
         self.assertTrue(audio_processing.compute_audio_fingerprints(str(path)))
