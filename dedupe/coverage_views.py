@@ -10,7 +10,7 @@ import pandas as pd
 from audio_processing import ffprobe_duration_seconds
 from dedupe.coverage import TapeCoverage, blank_coverage
 from dedupe.pair_review import describe_tape, repeated_pct
-from dedupe.playable import PlayableBasis
+from dedupe.playable import READ_ERRORS, PlayableBasis, UnreadableTapes
 from dedupe.text import safe_text_cell, unique_in_order
 from dedupe.timestamp_report import NO_DATES, TapeDates
 from dedupe.video_files import normalize_path
@@ -26,11 +26,15 @@ class TapeSummary:
     runtime_s: float
     playable_s: float
     text: str
-    match_names: list[str]
+    match_paths: list[str]
     best_confidence: float
     avg_confidence: float
     multimatch: bool
     internal_gap: bool
+
+    @property
+    def match_names(self) -> list[str]:
+        return [os.path.basename(path) for path in self.match_paths]
 
     @property
     def date_columns(self) -> dict[str, object]:
@@ -42,11 +46,16 @@ class TapeSummary:
         }
 
 
-def _probed_duration_s(path: str) -> float:
-    try:
-        return max(0.0, float(ffprobe_duration_seconds(path)))
-    except Exception:
-        return 0.0
+def probe_runtimes(paths: list[str], unreadable: UnreadableTapes) -> dict[str, float]:
+    """The length of each tape as {normalised path: seconds}, or 0 for one that cannot be read."""
+    runtimes = {}
+    for path in paths:
+        try:
+            runtimes[normalize_path(path)] = max(0.0, ffprobe_duration_seconds(path))
+        except READ_ERRORS as e:
+            unreadable.add(path, e)
+            runtimes[normalize_path(path)] = 0.0
+    return runtimes
 
 
 def summarise_tapes(
@@ -56,6 +65,7 @@ def summarise_tapes(
     tapes: dict[str, TapeCoverage],
     basis: PlayableBasis,
     dates: dict[str, TapeDates],
+    runtimes: dict[str, float],
 ) -> list[TapeSummary]:
     """Summarise every tape in one folder, matched or not."""
     other = "b" if side == "a" else "a"
@@ -71,7 +81,7 @@ def summarise_tapes(
     for path in paths:
         norm = normalize_path(path)
         tape = tapes.get(norm)
-        runtime_s = max(_probed_duration_s(path), tape.amount.duration_s if tape else 0.0)
+        runtime_s = max(runtimes[norm], tape.amount.duration_s if tape else 0.0)
         window = basis.window(path, runtime_s)
         tape = tape or blank_coverage(path, window, side)
         rows = rows_of.get(norm, keyed.iloc[:0])
@@ -84,7 +94,7 @@ def summarise_tapes(
             runtime_s=runtime_s,
             playable_s=window.duration_s,
             text=describe_tape(tape, len(match_paths)),
-            match_names=[os.path.basename(p) for p in match_paths],
+            match_paths=match_paths,
             best_confidence=float(confidence["max"].get(norm, 0.0)),
             avg_confidence=float(confidence["mean"].get(norm, 0.0)),
             multimatch=bool(rows[f"timeline_{side}_overlap_multimatch"].any()),

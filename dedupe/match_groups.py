@@ -13,7 +13,7 @@ from dedupe.coverage import Amount
 from dedupe.coverage_views import TapeSummary
 from dedupe.intervals import parse_segments_text
 from dedupe.pair_match import audio_match_offset
-from dedupe.playable import TapeHashes, total_s
+from dedupe.playable import READ_ERRORS, TapeHashes, UnreadableTapes, total_s
 from dedupe.settings import (
     ANCHOR_HAMMING_THRESH,
     ANCHOR_MAX_MAD_S,
@@ -40,6 +40,9 @@ class TapeGroup:
         if self.a_tapes and self.b_tapes:
             return "matched_group"
         return "unmatched_a" if self.a_tapes else "unmatched_b"
+
+    def depends_on(self, unreadable: UnreadableTapes) -> bool:
+        return any(path in unreadable for t in self.a_tapes + self.b_tapes for path in (t.path, *t.match_paths))
 
 
 def build_groups(a_tapes: list[TapeSummary], b_tapes: list[TapeSummary], matches: pd.DataFrame) -> list[TapeGroup]:
@@ -140,12 +143,40 @@ def _compare_pair(group_id: str, tape_1: TapeSummary, tape_2: TapeSummary, hashe
     }
 
 
-def compare_b_tapes(groups: list[TapeGroup], hashes: TapeHashes) -> list[dict]:
+def _load_readable(tapes: list[TapeSummary], hashes: TapeHashes, unreadable: UnreadableTapes) -> None:
+    """Load each tape's hashes, so that a tape that cannot be read is known before it is compared."""
+    for tape in tapes:
+        try:
+            hashes.anchors(tape.path)
+            hashes.timeline(tape.path)
+        except READ_ERRORS as e:
+            unreadable.add(tape.path, e)
+
+
+def _unreadable_pair(group_id: str, tape_1: TapeSummary, tape_2: TapeSummary) -> dict:
+    return {
+        "group_id": group_id,
+        "file_b_1": tape_1.path,
+        "file_b_2": tape_2.path,
+        "timeline_relation": "unreadable",
+        "timeline_match_ok": False,
+        "timeline_overlap_b1_pct": 0.0,
+        "timeline_overlap_b2_pct": 0.0,
+        "summary": "not compared, because a tape could not be read",
+    }
+
+
+def compare_b_tapes(groups: list[TapeGroup], hashes: TapeHashes, unreadable: UnreadableTapes) -> list[dict]:
     """Compare every two B tapes in a group, and leave a note about each on the other."""
     params = timeline_match_params()
     rows = []
     for group in groups:
+        if len(group.b_tapes) > 1:
+            _load_readable(group.b_tapes, hashes, unreadable)
         for tape_1, tape_2 in combinations(group.b_tapes, 2):
+            if tape_1.path in unreadable or tape_2.path in unreadable:
+                rows.append(_unreadable_pair(group.group_id, tape_1, tape_2))
+                continue
             row = _compare_pair(group.group_id, tape_1, tape_2, hashes, params)
             rows.append(row)
             pct_1, pct_2 = row["timeline_overlap_b1_pct"], row["timeline_overlap_b2_pct"]

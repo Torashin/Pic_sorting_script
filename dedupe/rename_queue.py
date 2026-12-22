@@ -10,6 +10,7 @@ import pandas as pd
 from dedupe.coverage_views import TapeSummary
 from dedupe.match_groups import TapeGroup
 from dedupe.pair_review import repeated_pct
+from dedupe.playable import UnreadableTapes
 from dedupe.prior_edits import PriorEdits
 from dedupe.video_files import normalize_path
 
@@ -40,12 +41,16 @@ def _tape_row(tape: TapeSummary, notes_on_others: list[str]) -> dict[str, object
     }
 
 
-def _triage_tier(group: TapeGroup, a_pcts: list[float], b_pcts: list[float], rows: list[dict]) -> str:
+def _triage_tier(
+    group: TapeGroup, a_pcts: list[float], b_pcts: list[float], rows: list[dict], unreadable: UnreadableTapes
+) -> str:
     """
     A: likely safe to retire the A tapes. B: spot check. C: review by hand. U: unmatched, keep.
     """
     if group.kind != "matched_group":
         return "U"
+    if group.depends_on(unreadable):
+        return "C"
     confidence = max(t.best_confidence for t in group.a_tapes + group.b_tapes)
     any_multimatch = any(row["overlap_multimatch"] for row in rows)
     any_gap = any(row["has_internal_unmatched_gaps"] for row in rows)
@@ -63,7 +68,7 @@ def _triage_tier(group: TapeGroup, a_pcts: list[float], b_pcts: list[float], row
     return "C"
 
 
-def _group_rows(group: TapeGroup) -> list[dict[str, object]]:
+def _group_rows(group: TapeGroup, unreadable: UnreadableTapes) -> list[dict[str, object]]:
     rows = [_tape_row(t, group.b_notes.get(normalize_path(t.path), [])) for t in group.b_tapes + group.a_tapes]
     a_pcts = [row["timeline_a_unique_covered_est_pct"] for row in rows if row["file_side"] == "A"]
     b_pcts = [row["timeline_coverage_est_pct"] for row in rows if row["file_side"] == "B"]
@@ -78,14 +83,14 @@ def _group_rows(group: TapeGroup) -> list[dict[str, object]]:
         "group_any_overlap_multimatch": any(row["overlap_multimatch"] for row in rows),
         "group_any_internal_unmatched_gaps": any(row["has_internal_unmatched_gaps"] for row in rows),
         "group_any_middle_unmatched_gap": any(row["has_middle_unmatched_gap"] for row in rows),
-        "triage_tier": _triage_tier(group, a_pcts, b_pcts, rows),
+        "triage_tier": _triage_tier(group, a_pcts, b_pcts, rows, unreadable),
     }
     return [row | shared for row in rows]
 
 
-def build_rename_queue(groups: list[TapeGroup], prior: PriorEdits) -> pd.DataFrame:
+def build_rename_queue(groups: list[TapeGroup], prior: PriorEdits, unreadable: UnreadableTapes) -> pd.DataFrame:
     """One row per tape, with the groups that are safest to act on first."""
-    blocks = [(group.kind, _group_rows(group)) for group in groups]
+    blocks = [(group.kind, _group_rows(group, unreadable)) for group in groups]
     kinds = ("matched_group", "unmatched_a", "unmatched_b")
     blocks.sort(key=lambda block: (block[1][0]["triage_tier"], kinds.index(block[0])))
     rows = [row for _kind, block in blocks for row in block]

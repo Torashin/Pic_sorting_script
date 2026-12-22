@@ -22,9 +22,35 @@ from dedupe.video_files import normalize_path
 
 Intervals = list[tuple[float, float]]
 
+# What the cache lookups and frame readers raise when a file cannot be read.
+READ_ERRORS = (OSError, RuntimeError)
+
 
 def total_s(intervals: Intervals) -> float:
     return float(sum(end - start for start, end in intervals))
+
+
+class UnreadableTapes:
+    """
+    Tapes that are missing or could not be read in this run.
+
+    A scan report may still list their matches, but nothing that depends on them is
+    called safe to rename or retire.
+    """
+
+    def __init__(self) -> None:
+        self._paths: set[str] = set()
+
+    def add(self, path: str, error: Exception) -> None:
+        if path not in self:
+            print(f"[consolidate] warning: cannot read {path}: {error}", flush=True)
+            self.add_missing(path)
+
+    def add_missing(self, path: str) -> None:
+        self._paths.add(normalize_path(path))
+
+    def __contains__(self, path: str) -> bool:
+        return normalize_path(path) in self._paths
 
 
 @dataclass(frozen=True)
@@ -107,7 +133,7 @@ def _cached_trim(path: str, timeline: dict) -> tuple[float, float] | None:
     return max(0.0, float(trim[0])), max(0.0, float(trim[1]))
 
 
-def load_playable_basis(paths: list[str]) -> PlayableBasis:
+def load_playable_basis(paths: list[str], unreadable: UnreadableTapes) -> PlayableBasis:
     """Collect cached trim and dead-gap analysis for these tapes, estimating trims that are missing."""
     basis = PlayableBasis({}, {}, {})
     wanted: dict[str, str] = {}
@@ -124,9 +150,12 @@ def load_playable_basis(paths: list[str]) -> PlayableBasis:
         if trim is None:
             continue
         basis.trims[norm] = trim
-        dead_regions, _hit = store.get_confirmed_internal_dead_regions(path, audio_entry=entry.get("audio"))
-        if dead_regions:
-            basis.dead_regions[norm] = dead_regions
+        try:
+            dead_regions, _hit = store.get_confirmed_internal_dead_regions(path, audio_entry=entry.get("audio"))
+            if dead_regions:
+                basis.dead_regions[norm] = dead_regions
+        except READ_ERRORS as e:
+            unreadable.add(path, e)
         times = [float(row[0]) for row in timeline.get("data") or []]
         if times and max(times) > min(times):
             basis.hash_bounds[norm] = (min(times), max(times))
@@ -137,7 +166,8 @@ def load_playable_basis(paths: list[str]) -> PlayableBasis:
         if norm not in basis.trims and os.path.exists(path):
             try:
                 head, tail = estimate_trim_bounds(path)
-            except Exception:
+            except READ_ERRORS as e:
+                unreadable.add(path, e)
                 head, tail = 0.0, 0.0
             basis.trims[norm] = (max(0.0, head), max(0.0, tail))
     print(
@@ -150,7 +180,7 @@ def load_playable_basis(paths: list[str]) -> PlayableBasis:
 
 
 class TapeHashes:
-    """Filtered timeline hashes and anchors, computed at most once per run."""
+    """Filtered timeline hashes and anchors, computed at most once per run. Raises READ_ERRORS."""
 
     def __init__(self) -> None:
         self.store = VideoHashStore()

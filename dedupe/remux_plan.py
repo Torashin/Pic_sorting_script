@@ -18,7 +18,7 @@ from dedupe.frame_probes import (
 from dedupe.hash_store import VideoHashStore
 from dedupe.intervals import intersect_intervals_simple
 from dedupe.match_groups import TapeGroup
-from dedupe.playable import total_s
+from dedupe.playable import READ_ERRORS, UnreadableTapes, total_s
 from dedupe.prior_edits import PriorEdits
 from dedupe.settings import (
     REMUX_BORDERLINE_MAX_SEGMENT_S,
@@ -67,8 +67,9 @@ def _best_starts(probes: list, grid: dict, lo: float, hi: float, step: float) ->
 class BorderlineFinder:
     """Search the matched B tapes for the picture of a short segment that nearly matched."""
 
-    def __init__(self, matches: pd.DataFrame) -> None:
+    def __init__(self, matches: pd.DataFrame, unreadable: UnreadableTapes) -> None:
         self._rows = rows_by_tape(matches, "a")
+        self._unreadable = unreadable
         self._grids: dict[str, dict] = {}
 
     def _find_in(self, probes: list, file_b: str, duration_b: float, length_s: float) -> tuple[float, float] | None:
@@ -104,15 +105,23 @@ class BorderlineFinder:
         length_s = end_s - start_s
         if length_s > REMUX_BORDERLINE_MAX_SEGMENT_S:
             return {}
-        probes = sample_segment_probe_descriptors(file_a, start_s, end_s, probe_count=REMUX_BORDERLINE_PROBE_COUNT)
+        try:
+            probes = sample_segment_probe_descriptors(file_a, start_s, end_s, probe_count=REMUX_BORDERLINE_PROBE_COUNT)
+        except READ_ERRORS as e:
+            self._unreadable.add(file_a, e)
+            return {}
         if len(probes) < 2:
             return {}
         found = []
         for row in self._rows[normalize_path(file_a)].to_dict("records"):
-            duration_b = row["timeline_est_duration_b_s"]
-            place = self._find_in(probes, row["file_b"], duration_b, length_s) if duration_b > length_s else None
+            file_b, duration_b = row["file_b"], row["timeline_est_duration_b_s"]
+            try:
+                place = self._find_in(probes, file_b, duration_b, length_s) if duration_b > length_s else None
+            except READ_ERRORS as e:
+                self._unreadable.add(file_b, e)
+                continue
             if place:
-                found.append((-place[1], -row["confidence_score"], place[0], row["file_b"], duration_b))
+                found.append((-place[1], -row["confidence_score"], place[0], file_b, duration_b))
         if not found:
             return {}
         minus_score, _confidence, b_start, file_b, duration_b = min(found)
@@ -192,10 +201,10 @@ def _sheet(rows: list[dict]) -> pd.DataFrame:
 
 
 def build_remux_sheets(
-    groups: list[TapeGroup], matches: pd.DataFrame, prior: PriorEdits
+    groups: list[TapeGroup], matches: pd.DataFrame, prior: PriorEdits, unreadable: UnreadableTapes
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Returns (Remux_Plan, Remux_Short), split on the length worth keeping as its own clip."""
-    finder = BorderlineFinder(matches)
+    finder = BorderlineFinder(matches, unreadable)
     rows = [row for g in groups for tape in g.a_tapes for row in _segment_rows(g.group_id, tape, prior, finder)]
     long = [row for row in rows if row["_length_s"] >= REMUX_PLAN_MIN_UNIQUE_SEGMENT_S]
     short = [row for row in rows if row["_length_s"] < REMUX_PLAN_MIN_UNIQUE_SEGMENT_S]

@@ -2,18 +2,20 @@
 
 from __future__ import annotations
 
+import os
+
 import pandas as pd
 
 from dedupe.coverage import measure_side
-from dedupe.coverage_views import coverage_sheet, summarise_tapes, unmatched_sheet
+from dedupe.coverage_views import coverage_sheet, probe_runtimes, summarise_tapes, unmatched_sheet
 from dedupe.match_groups import build_groups, compare_b_tapes
 from dedupe.match_table import add_confidence, add_dates, add_timeline_placement, read_match_reports
 from dedupe.pair_review import add_clash_columns, add_coverage_columns, add_review_columns, sort_pairs
-from dedupe.playable import TapeHashes, load_playable_basis
+from dedupe.playable import TapeHashes, UnreadableTapes, load_playable_basis
 from dedupe.prior_edits import load_prior_edits, place_formulas
 from dedupe.remux_plan import build_remux_sheets
 from dedupe.rename_queue import build_rename_queue
-from dedupe.text import safe_text_cell
+from dedupe.text import safe_text_cell, unique_in_order
 from dedupe.timestamp_report import load_tape_dates
 from dedupe.unique_footage import add_unique_footage
 from dedupe.video_files import list_videos_in_folder
@@ -58,27 +60,31 @@ def consolidate_dedupe_reports(
     add_timeline_placement(pairs, metrics)
 
     a_files, b_files = list_videos_in_folder(folder_a), list_videos_in_folder(folder_b)
-    basis = load_playable_basis(pairs["file_a"].tolist() + pairs["file_b"].tolist() + a_files + b_files)
+    unreadable = UnreadableTapes()
+    _warn_about_missing_files(pairs, unreadable)
+    runtimes = probe_runtimes(a_files + b_files, unreadable)
+    basis = load_playable_basis(pairs["file_a"].tolist() + pairs["file_b"].tolist() + a_files + b_files, unreadable)
     hashes = TapeHashes()
-    b_tapes = measure_side(pairs, "b", basis)
-    a_tapes = measure_side(pairs, "a", basis)
-    add_unique_footage(pairs, a_tapes, b_tapes, hashes)
+    b_tapes = measure_side(pairs, "b", basis, runtimes)
+    a_tapes = measure_side(pairs, "a", basis, runtimes)
+    add_unique_footage(pairs, a_tapes, b_tapes, hashes, unreadable)
 
     for side, tapes in (("a", a_tapes), ("b", b_tapes)):
         add_coverage_columns(pairs, side, tapes)
         add_clash_columns(pairs, side)
-    add_review_columns(pairs, a_tapes, b_tapes)
     pairs = sort_pairs(pairs)
 
-    a_summaries = summarise_tapes(a_files, "a", pairs, a_tapes, basis, dates)
-    b_summaries = summarise_tapes(b_files, "b", pairs, b_tapes, basis, dates)
+    a_summaries = summarise_tapes(a_files, "a", pairs, a_tapes, basis, dates, runtimes)
+    b_summaries = summarise_tapes(b_files, "b", pairs, b_tapes, basis, dates, runtimes)
     groups = build_groups(a_summaries, b_summaries, pairs)
-    b_comparisons = compare_b_tapes(groups, hashes)
+    b_comparisons = compare_b_tapes(groups, hashes, unreadable)
     hashes.store.save_if_dirty()
 
     prior = load_prior_edits(output_path)
-    queue = build_rename_queue(groups, prior)
-    remux_plan, remux_short = build_remux_sheets(groups, pairs, prior)
+    remux_plan, remux_short = build_remux_sheets(groups, pairs, prior, unreadable)
+    # Every step above can find a tape that cannot be read, so the advice comes last.
+    queue = build_rename_queue(groups, prior, unreadable)
+    add_review_columns(pairs, a_tapes, b_tapes, unreadable)
     a_coverage, b_coverage = coverage_sheet(a_summaries, "a"), coverage_sheet(b_summaries, "b")
 
     done = queue["workflow_status"].map(is_done).astype(bool)
@@ -100,6 +106,20 @@ def consolidate_dedupe_reports(
     write_consolidated_workbook(output_path, {name: _blank_missing_text(place_formulas(df)) for name, df in sheets.items()})
     print(f"[consolidate] Wrote {len(pairs)} row(s) to {output_path}")
     return pairs
+
+
+def _warn_about_missing_files(pairs: pd.DataFrame, unreadable: UnreadableTapes) -> None:
+    listed = unique_in_order(pairs["file_a"].tolist() + pairs["file_b"].tolist())
+    missing = [path for path in listed if not os.path.exists(path)]
+    for path in missing:
+        unreadable.add_missing(path)
+    if missing:
+        print(
+            f"[consolidate] WARNING: {len(missing)} of the {len(listed)} files in the scan reports no longer exist, "
+            f"for example {missing[0]}. They may have been renamed or moved, and then they show up as unmatched. "
+            "Run the scans again to correct this.",
+            flush=True,
+        )
 
 
 def _workflow_sheet(queue: pd.DataFrame) -> pd.DataFrame:

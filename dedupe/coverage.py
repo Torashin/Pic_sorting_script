@@ -163,9 +163,10 @@ def _uncertain_gaps(covered: Intervals, duration_s: float, bridge_gap_s: float) 
     return uncertain
 
 
-def _measure_tape(rows: pd.DataFrame, side: str, basis: PlayableBasis) -> TapeCoverage:
+def _measure_tape(rows: pd.DataFrame, side: str, basis: PlayableBasis, runtime_s: float) -> TapeCoverage:
     path = rows[f"file_{side}"].iloc[0]
-    window = basis.window(path, _source_duration_s(rows, side))
+    # A file that is longer now than when it was scanned has footage that no report has compared.
+    window = basis.window(path, max(runtime_s, _source_duration_s(rows, side)))
     records = rows.to_dict("records")
     matched = [seg for row in records for seg in _matched_segments(row, side)]
     unbridged = [seg for row in records for seg in _unbridged_segments(row, side)]
@@ -199,6 +200,11 @@ def rows_by_tape(matches: pd.DataFrame, side: str) -> dict[str, pd.DataFrame]:
     return dict(list(matches.groupby(matches[f"file_{side}"].map(normalize_path))))
 
 
-def measure_side(matches: pd.DataFrame, side: str, basis: PlayableBasis) -> dict[str, TapeCoverage]:
+def measure_side(
+    matches: pd.DataFrame, side: str, basis: PlayableBasis, runtimes: dict[str, float]
+) -> dict[str, TapeCoverage]:
     """Measure every matched tape on one side, as {normalised path: coverage}."""
-    return {norm: _measure_tape(rows, side, basis) for norm, rows in rows_by_tape(matches, side).items()}
+    return {
+        norm: _measure_tape(rows, side, basis, runtimes.get(norm, 0.0))
+        for norm, rows in rows_by_tape(matches, side).items()
+    }

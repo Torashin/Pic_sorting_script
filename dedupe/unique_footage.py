@@ -7,7 +7,7 @@ import pandas as pd
 from dedupe.coverage import Amount, TapeCoverage, UniqueFootage, rows_by_tape
 from dedupe.coverage_text import describe_uncertain
 from dedupe.intervals import intersect_intervals_simple, interval_complement, merge_intervals_simple
-from dedupe.playable import Intervals, TapeHashes, total_s
+from dedupe.playable import READ_ERRORS, Intervals, TapeHashes, UnreadableTapes, total_s
 from dedupe.self_repeat import detect_edge_repeat_segments_by_similarity
 from dedupe.settings import (
     TIMELINE_A_COMMON_EDGE_RECOVERY_ENABLE,
@@ -113,10 +113,18 @@ def _recover_common_edges(
 
 
 def _measure_unique(
-    tape: TapeCoverage, rows: pd.DataFrame, b_tapes: dict[str, TapeCoverage], hashes: TapeHashes
+    tape: TapeCoverage,
+    rows: pd.DataFrame,
+    b_tapes: dict[str, TapeCoverage],
+    hashes: TapeHashes,
+    unreadable: UnreadableTapes,
 ) -> UniqueFootage:
     window, duration_s = tape.window, tape.amount.duration_s
-    repeated, covered_by_replay = _find_replays(tape, hashes)
+    try:
+        repeated, covered_by_replay = _find_replays(tape, hashes)
+    except READ_ERRORS as e:
+        unreadable.add(tape.path, e)
+        repeated, covered_by_replay = [], []
     own = merge_intervals_simple(
         window.to_playable(interval_complement(repeated, start_s=window.start_s, end_s=window.end_s))
     )
@@ -141,9 +149,13 @@ def _measure_unique(
 
 
 def add_unique_footage(
-    matches: pd.DataFrame, a_tapes: dict[str, TapeCoverage], b_tapes: dict[str, TapeCoverage], hashes: TapeHashes
+    matches: pd.DataFrame,
+    a_tapes: dict[str, TapeCoverage],
+    b_tapes: dict[str, TapeCoverage],
+    hashes: TapeHashes,
+    unreadable: UnreadableTapes,
 ) -> None:
     """Set .unique on every A tape. The B tapes must be measured first."""
     rows = rows_by_tape(matches, "a")
     for norm, tape in a_tapes.items():
-        tape.unique = _measure_unique(tape, rows[norm], b_tapes, hashes)
+        tape.unique = _measure_unique(tape, rows[norm], b_tapes, hashes, unreadable)

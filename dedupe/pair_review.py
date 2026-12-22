@@ -8,7 +8,7 @@ import pandas as pd
 from dedupe.coverage import TapeCoverage
 from dedupe.coverage_text import clash_hint, coverage_phrase
 from dedupe.intervals import intersect_intervals_simple
-from dedupe.playable import total_s
+from dedupe.playable import UnreadableTapes, total_s
 from dedupe.settings import TIMELINE_COVERAGE_FULL_MIN_PCT, TIMELINE_COVERAGE_MOSTLY_MIN_PCT
 from dedupe.video_files import normalize_path
 
@@ -113,7 +113,7 @@ def _match_summary(row: dict, a_tapes: Tapes, b_tapes: Tapes) -> str:
     return "; ".join(parts) or "clean timeline placement (no overlap clash / no internal gap flags)"
 
 
-def add_review_columns(df: pd.DataFrame, a_tapes: Tapes, b_tapes: Tapes) -> None:
+def add_review_columns(df: pd.DataFrame, a_tapes: Tapes, b_tapes: Tapes, unreadable: UnreadableTapes) -> None:
     """
     Flag the pairs that need a person to look, and those safe to rename.
 
@@ -130,7 +130,11 @@ def add_review_columns(df: pd.DataFrame, a_tapes: Tapes, b_tapes: Tapes) -> None
     )
     a_gap = a_covered_pct < SAFE_A_COVERAGE_MIN_PCT
     low_confidence = confidence < LOW_CONFIDENCE
+    cannot_read = pd.Series(
+        [a in unreadable or b in unreadable for a, b in zip(df["file_a"], df["file_b"])], index=df.index, dtype=bool
+    )
     flags = {
+        "missing_or_unreadable_tape": cannot_read,
         "overlap_multimatch": clash,
         "a_unique_coverage_lt_95pct": a_gap,
         "low_confidence": low_confidence,
@@ -139,7 +143,7 @@ def add_review_columns(df: pd.DataFrame, a_tapes: Tapes, b_tapes: Tapes) -> None
         ";".join(name for name, raised in zip(flags, row) if raised) for row in zip(*flags.values())
     ]
     df["needs_review"] = df["review_flags"] != ""
-    df["review_priority"] = np.where(clash, "high", np.where(a_gap | low_confidence, "medium", "none"))
+    df["review_priority"] = np.where(clash | cannot_read, "high", np.where(a_gap | low_confidence, "medium", "none"))
 
     df["file_b_part_order"] = (
         df.groupby("file_b")["timeline_est_b_start_s"].rank(method="dense", na_option="bottom").astype(int)

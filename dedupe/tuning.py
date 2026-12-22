@@ -12,6 +12,7 @@ from audio_processing import ffprobe_duration_seconds
 from dedupe.hash_store import VideoHashStore
 from dedupe.hashing import bytes_to_int64, filter_hash_seq
 from dedupe.pair_match import audio_match_offset, resolve_timeline_speed_search
+from dedupe.playable import READ_ERRORS
 from dedupe.report_files import replace_workbook, write_sheets
 from dedupe.settings import (
     TIMELINE_BIN_S,
@@ -208,7 +209,11 @@ def _load_cached_entries_for_tuning(directories: list[str]) -> list[dict]:
         except Exception:
             duration = 0.0
 
-        timeline_bytes, _trim = vhs.get_timeline(path, step_s=TIMELINE_STEP_S)
+        try:
+            timeline_bytes, _trim = vhs.get_timeline(path, step_s=TIMELINE_STEP_S)
+        except READ_ERRORS as e:
+            print(f"[tune] warning: leaving out {path}, which cannot be read: {e}", flush=True)
+            continue
         seq_raw = [(t, bytes_to_int64(h)) for t, h in timeline_bytes]
         seq, seq_compact = (
             filter_hash_seq(
