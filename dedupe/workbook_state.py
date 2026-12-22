@@ -6,6 +6,7 @@ import datetime
 import glob
 import os
 import re
+from dataclasses import dataclass
 
 import pandas as pd
 import PySimpleGUI as sg
@@ -198,6 +199,8 @@ RENAME_WORKFLOW_SHEET_COLUMNS = [
 ]
 
 
+REMUX_USER_COLUMNS = ("workflow_status", "execution_status", "proposed_output_name", "notes")
+
 REMUX_PLAN_SHEET_COLUMNS = [
     "workflow_status",
     "execution_status",
@@ -248,79 +251,41 @@ EDIT_PLAN_SHEET_COLUMNS = [
 ]
 
 
+SHEETS_LEFT_OUT_WHEN_EMPTY = {"Rename_Queue", "Rename_Done", "Remux_Plan", "Remux_Short", "B_Group_Compare"}
+
+DONE_STATUSES = {"done", "complete", "completed", "archived"}
+
+
+def is_done(status: object) -> bool:
+    """True for "Done", "archived!" and so on. Only the letters count."""
+    return re.sub(r"[^a-z]", "", safe_text_cell(status).lower()) in DONE_STATUSES
+
+
 def select_existing_columns(df: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
     """Keep requested columns in order, silently skipping absent ones."""
     keep = [c for c in columns if c in df.columns]
     return df[keep].copy()
 
 
-def write_consolidated_workbook(
-    *,
-    output_path: str,
-    row_count: int,
-    rename_queue_df: pd.DataFrame,
-    rename_done_df: pd.DataFrame,
-    remux_plan_df: pd.DataFrame,
-    remux_short_df: pd.DataFrame,
-    edit_plan_df: pd.DataFrame,
-    b_group_compare_df: pd.DataFrame,
-    consolidated_view: pd.DataFrame,
-    a_coverage_df: pd.DataFrame,
-    b_coverage_df: pd.DataFrame,
-    unmatched_a_df: pd.DataFrame | None,
-    unmatched_b_df: pd.DataFrame | None,
-) -> None:
+def _write_sheets(path: str, sheets: dict[str, pd.DataFrame]) -> None:
+    with ExcelWriter(path, engine="openpyxl") as writer:
+        for name, df in sheets.items():
+            if df.empty and name in SHEETS_LEFT_OUT_WHEN_EMPTY:
+                continue
+            df.to_excel(writer, index=False, sheet_name=name)
+            format_excel_sheet(df, writer.sheets[name])
+
+
+def write_consolidated_workbook(output_path: str, sheets: dict[str, pd.DataFrame]) -> None:
+    """Move the previous workbook to the backups folder and write the new one."""
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-    prewrite_backup_done = False
-    refresh_backup_before_retry = False
+    backup_label = ""
     while True:
         try:
-            if not prewrite_backup_done and os.path.exists(output_path):
-                backup_reports([output_path])
-                prewrite_backup_done = True
-            if refresh_backup_before_retry and os.path.exists(output_path):
-                backup_reports([output_path], label="retry")
-                refresh_backup_before_retry = False
-            with ExcelWriter(output_path, engine="openpyxl") as writer:
-                if not rename_queue_df.empty:
-                    rename_queue_df.to_excel(writer, index=False, sheet_name="Rename_Queue")
-                    format_excel_sheet(rename_queue_df, writer.sheets["Rename_Queue"])
-
-                if not rename_done_df.empty:
-                    rename_done_df.to_excel(writer, index=False, sheet_name="Rename_Done")
-                    format_excel_sheet(rename_done_df, writer.sheets["Rename_Done"])
-
-                if not remux_plan_df.empty:
-                    remux_plan_df.to_excel(writer, index=False, sheet_name="Remux_Plan")
-                    format_excel_sheet(remux_plan_df, writer.sheets["Remux_Plan"])
-
-                if not remux_short_df.empty:
-                    remux_short_df.to_excel(writer, index=False, sheet_name="Remux_Short")
-                    format_excel_sheet(remux_short_df, writer.sheets["Remux_Short"])
-
-                edit_plan_df.to_excel(writer, index=False, sheet_name="Edit_Plan")
-                format_excel_sheet(edit_plan_df, writer.sheets["Edit_Plan"])
-
-                if not b_group_compare_df.empty:
-                    b_group_compare_df.to_excel(writer, index=False, sheet_name="B_Group_Compare")
-                    format_excel_sheet(b_group_compare_df, writer.sheets["B_Group_Compare"])
-
-                consolidated_view.to_excel(writer, index=False, sheet_name="Consolidated")
-                format_excel_sheet(consolidated_view, writer.sheets["Consolidated"])
-
-                a_coverage_df.to_excel(writer, index=False, sheet_name="A_Coverage")
-                format_excel_sheet(a_coverage_df, writer.sheets["A_Coverage"])
-
-                b_coverage_df.to_excel(writer, index=False, sheet_name="B_Coverage")
-                format_excel_sheet(b_coverage_df, writer.sheets["B_Coverage"])
-
-                if unmatched_a_df is not None:
-                    unmatched_a_df.to_excel(writer, index=False, sheet_name="Unmatched_A")
-                    format_excel_sheet(unmatched_a_df, writer.sheets["Unmatched_A"])
-
-                if unmatched_b_df is not None:
-                    unmatched_b_df.to_excel(writer, index=False, sheet_name="Unmatched_B")
-                    format_excel_sheet(unmatched_b_df, writer.sheets["Unmatched_B"])
+            if backup_label is not None and os.path.exists(output_path):
+                backup_reports([output_path], label=backup_label)
+            backup_label = None
+            _write_sheets(output_path, sheets)
             break
         except PermissionError:
             choice = sg.popup_yes_no(
@@ -331,12 +296,10 @@ def write_consolidated_workbook(
             if choice != "Yes":
                 print(f"Export to {output_path} aborted by user.")
                 break
-            refresh_backup_before_retry = True
+            backup_label = "retry"
         except Exception as e:
             sg.popup_error(f"Unexpected error while exporting:\n{e}", title="Export Failed", keep_on_top=True)
             break
-
-    print(f"[consolidate] Wrote {row_count} row(s) to {output_path}")
 
 
 def consolidated_sheet_columns(mode_names: list[str], available_columns: list[str]) -> list[str]:
@@ -352,16 +315,39 @@ def remux_segment_state_key(path: str, start_s: float, end_s: float) -> str:
     return f"{normalize_path(path)}|{float(start_s):.1f}|{float(end_s):.1f}"
 
 
+@dataclass
+class RemuxState:
+    """The user's entries on the remux sheets, by exact segment and by tape."""
+    by_segment: dict[str, dict[str, str]]
+    by_path: dict[str, list[dict[str, object]]]
+
+    def for_segment(self, path: str, start_s: float, end_s: float) -> dict[str, str]:
+        """This segment's entries, or those of the old segment most like it."""
+        exact = self.by_segment.get(remux_segment_state_key(path, start_s, end_s))
+        return exact or self._closest(path, start_s, end_s) or dict.fromkeys(REMUX_USER_COLUMNS, "")
+
+    def _closest(self, path: str, start_s: float, end_s: float) -> dict[str, str]:
+        scored = []
+        for order, old in enumerate(self.by_path.get(normalize_path(path), [])):
+            old_start, old_end = old["start_s"], old["end_s"]
+            shared = min(end_s, old_end) - max(start_s, old_start)
+            if shared > 0.0:
+                fraction = shared / (max(end_s, old_end) - min(start_s, old_start))
+                scored.append((-fraction, abs(start_s - old_start) + abs(end_s - old_end), order, old["state"]))
+        if not scored:
+            return {}
+        minus_fraction, edge_delta, _order, state = min(scored, key=lambda item: item[:3])
+        return state if -minus_fraction >= 0.60 or edge_delta <= 30.0 else {}
+
+
 def load_prior_workflow_and_remux_state(
     *,
     output_path: str | None,
     state_source_path: str | None,
-) -> tuple[dict[str, dict[str, str]], dict[str, dict[str, str]], dict[str, list[dict[str, object]]], bool]:
+) -> tuple[dict[str, dict[str, str]], RemuxState]:
     prior_queue_state: dict[str, dict[str, str]] = {}
     prior_remux_state: dict[str, dict[str, str]] = {}
     prior_remux_state_by_path: dict[str, list[dict[str, object]]] = {}
-    done_status_tokens = {"done", "complete", "completed", "archived"}
-
     def _merge_text_state(existing: dict[str, str] | None, incoming: dict[str, str] | None) -> dict[str, str]:
         out = dict(existing or {})
         for k, v in (incoming or {}).items():
@@ -416,8 +402,7 @@ def load_prior_workflow_and_remux_state(
                 if not isinstance(p, str) or not p.strip():
                     continue
                 workflow_status = safe_text_cell(prow.get("workflow_status", ""))
-                norm_status = re.sub(r"[^a-z]+", "", workflow_status.strip().lower()) if workflow_status else ""
-                if norm_status in done_status_tokens:
+                if is_done(workflow_status):
                     has_done_local = True
                 state_local[normalize_path(p)] = _merge_text_state(state_local.get(normalize_path(p)), {
                     "workflow_status": workflow_status,
@@ -542,7 +527,10 @@ def load_prior_workflow_and_remux_state(
                 for k, v in fallback_state.items():
                     prior_queue_state[k] = _merge_text_state(prior_queue_state.get(k), v)
 
-    return prior_queue_state, prior_remux_state, prior_remux_state_by_path, has_done_local
+    if prior_queue_state:
+        done = sum(is_done(state["workflow_status"]) for state in prior_queue_state.values())
+        print(f"[consolidate] prior workflow states loaded: {len(prior_queue_state)} (done={done})", flush=True)
+    return prior_queue_state, RemuxState(prior_remux_state, prior_remux_state_by_path)
 
 
 def load_prior_edit_plan(
