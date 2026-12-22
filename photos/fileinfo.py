@@ -17,6 +17,7 @@
 """What is known about one file: paths, dates, camera and image hash."""
 
 import os
+import threading
 import time
 
 import filetype
@@ -222,6 +223,10 @@ class FileObject:
 class FileManager:
     def __init__(self):
         self.file_objects_dict = {}
+        self.name_locks = {}
+
+    def name_lock(self, path):
+        return self.name_locks.setdefault(path.lower(), threading.Lock())
 
     def add_file(self, abs_path, base_dir=None, is_in_dest=False, known_year=None, known_month=None):
         if abs_path not in self.file_objects_dict:

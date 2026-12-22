@@ -27,7 +27,7 @@ from pillow_heif import register_heif_opener
 from photos.dates import daysbetween
 from photos.duplicates import IMG_META_TAGS, VID_META_TAGS, compare_exif
 from photos.fileinfo import FileManager
-from photos.files import copyfile, get_list_of_files, update_file_meta_date
+from photos.files import get_list_of_files, place_file, update_file_meta_date
 from photos.metadata import edit_metadata, get_media_type, get_metadata, set_creation_date  # noqa: F401 - edit_metadata is run by hand from here
 from photos.sorting import SortOptions, bulkprocess
 
@@ -178,25 +178,16 @@ def sort_by_exif_quality(abs_path, source_dir, dest_dir, filemanager):
                 missing_keys.add(key)
         if len(missing_keys) == len(meta_tags):
             print("Missing all metadata keys.")
-            fileobj.dest_dir = dest_dir + '/Missing_all_meta/'
-            fileobj.new_rel_dir = fileobj.rel_dir + '/'
-            finalfilepath = copyfile(fileobj, filemanager)
-            if finalfilepath is not False:
-                set_creation_date(finalfilepath, fileobj.creation_date)
-        elif len(missing_keys) == 0:
+            folder = 'Missing_all_meta'
+        elif not missing_keys:
             print("Has all metadata keys.")
-            fileobj.dest_dir = dest_dir + '/Full_metadata/'
-            fileobj.new_rel_dir = fileobj.rel_dir + '/'
-            finalfilepath = copyfile(fileobj, filemanager)
-            if finalfilepath is not False:
-                set_creation_date(finalfilepath, fileobj.creation_date)
+            folder = 'Full_metadata'
         else:
             print(f"Missing {len(missing_keys)} metadata keys: {missing_keys}")
-            fileobj.dest_dir = dest_dir + '/Missing_some_meta/'
-            fileobj.new_rel_dir = fileobj.rel_dir + '/'
-            finalfilepath = copyfile(fileobj, filemanager)
-            if finalfilepath is not False:
-                set_creation_date(finalfilepath, fileobj.creation_date)
+            folder = 'Missing_some_meta'
+        fileobj.dest_dir = f'{dest_dir}/{folder}/'
+        fileobj.new_rel_dir = fileobj.rel_dir + '/'
+        place_file(fileobj, filemanager, move=False)
 
 
 def bulkprocess_sort_by_exif_quality(source_dir, dest):

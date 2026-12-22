@@ -23,7 +23,7 @@ from dataclasses import dataclass
 
 from photos.dates import daysbetween, datelogic
 from photos.fileinfo import FileManager
-from photos.files import copyfile, get_list_of_files, movefile
+from photos.files import get_list_of_files, place_file
 
 
 @dataclass(frozen=True)
@@ -70,7 +70,7 @@ def processfile(abs_path, source_dir, dest_dir, options, manager, gui_obj=None):
         fileobj.problem_path = '/Unsupported/'
         fileobj.new_basename = fileobj.basename
         fileobj.new_rel_dir = fileobj.rel_dir
-        finalfilepath = movefile(fileobj, manager) if options.movefiles else copyfile(fileobj, manager)
+        place_file(fileobj, manager, options.movefiles)
         if gui_obj:
             with gui_obj.files_processed_lock:
                 gui_obj.files_processed += 1
@@ -116,10 +116,7 @@ def processfile(abs_path, source_dir, dest_dir, options, manager, gui_obj=None):
         else:
             fileobj.new_basename = fileobj.basename
 
-    if options.movefiles:
-        finalfilepath = movefile(fileobj, manager)
-    else:
-        finalfilepath = copyfile(fileobj, manager)
+    finalfilepath = place_file(fileobj, manager, options.movefiles)
 
     if gui_obj and finalfilepath:
         with gui_obj.files_processed_lock:
