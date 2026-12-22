@@ -23,6 +23,8 @@ def rename_directories(directory: str, *, dry_run: bool = False) -> list[tuple[s
             continue
         parts = dir_name.rsplit(",", 1)
         new_name = parts[1].strip() if len(parts) == 2 else dir_name
+        if not new_name:
+            continue
         new_name = generate_unique_directory_name(new_name, existing_names)
         if new_name == dir_name:
             continue

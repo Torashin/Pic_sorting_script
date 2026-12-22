@@ -26,7 +26,7 @@ def write_video_list_report(
         project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         report_path = os.path.join(project_root, "reports", "video_files.xlsx")
 
-    os.makedirs(os.path.dirname(report_path), exist_ok=True)
+    os.makedirs(os.path.dirname(report_path) or ".", exist_ok=True)
     videos = list_video_files(folder, extensions=extensions)
 
     wb = Workbook()
