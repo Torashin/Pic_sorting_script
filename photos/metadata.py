@@ -38,6 +38,12 @@ else:
         print('Please install exiftool for full compatibility')
 
 
+def exiftool_helper():
+    # Without the charset settings, names outside the Windows code page are not found.
+    return exiftool.ExifToolHelper(executable=exiftool_path, encoding="utf-8",
+                                   common_args=["-G", "-n", "-charset", "filename=utf8"])
+
+
 def get_media_type(path):
     try:
         kind = filetype.guess(path)
@@ -52,7 +58,7 @@ def get_metadata(files):
     metadata = []
     if exiftool_supported:
         try:
-            with exiftool.ExifToolHelper(executable=exiftool_path) as et:
+            with exiftool_helper() as et:
                 metadata = et.get_metadata(files)
                 return metadata
         except Exception as e:
@@ -81,22 +87,17 @@ def get_metadata(files):
 
 
 def set_creation_date(file, newcdate):
-    # set creation date
-    filebytes = file.encode('utf_8')
     newcdate = newcdate.replace("-", ":")
-    etcommand = b"-FileCreateDate=" + newcdate.encode('utf_8')
-    with exiftool.ExifToolHelper(executable=exiftool_path) as et:
-        et.execute(etcommand, filebytes)
+    with exiftool_helper() as et:
+        et.execute(f"-FileCreateDate={newcdate}", file)
 
 
 def edit_metadata(image_path, metadata_changes):
     if exiftool_supported:
         print('Starting metadata edit...')
-        with exiftool.ExifToolHelper(executable=exiftool_path) as et:
-            try:
-                et.execute("-overwrite_original", *[f"-{k}={v}" for k, v in metadata_changes.items()], image_path)
-                print("Metadata edited successfully.")
-            except Exception as e:
-                print(f"An error occurred while editing metadata: {e}")
+        with exiftool_helper() as et:
+            # -P keeps the file's modified date, which sorting falls back on.
+            et.execute("-overwrite_original", "-P", *[f"-{k}={v}" for k, v in metadata_changes.items()], image_path)
+        print("Metadata edited successfully.")
     else:
         print('Exiftool needs to be installed to do that')
