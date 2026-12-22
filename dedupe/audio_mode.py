@@ -152,6 +152,7 @@ def _evaluate(entries: list[dict], run: ScanRun, pairs: list, cfg: AudioConfig, 
         speeds=(cfg.speed_ratio_min, cfg.speed_ratio_max, cfg.speed_steps),
     )
     params["mutual_overlap_ratio_min"] = cfg.mutual_overlap_ratio_min
+    params["rank_candidates"] = True
     total = len(pairs)
     tick = max(1, total // 10)
     chunksize = 8 if total <= 5_000 else 16 if total <= 20_000 else 32

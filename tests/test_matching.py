@@ -15,7 +15,7 @@ class CandidateLookupTests(unittest.TestCase):
         long_run = noise(7200, 31)
         clip, full = timed(long_run[6500:7100]), timed(long_run)
         settings = dict(total_bits=31, hamming_thresh=5, bin_s=1.0, min_votes=40, min_overlap_s=60.0,
-                        hop_s=1.0, lsh_chunks=7, strict_hamming_thresh=3, max_candidates_per_frame=2000)
+                        hop_s=1.0, lsh_chunks=7, strict_hamming_thresh=3, max_candidates_per_frame=2000, rank_candidates=True)
         looked_up = audio_match_offset(clip, full, brute_limit=0, **settings)
         brute = audio_match_offset(clip, full, brute_limit=10**8, **settings)
         self.assertEqual(looked_up, brute)

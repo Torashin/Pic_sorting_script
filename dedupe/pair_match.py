@@ -95,6 +95,7 @@ def audio_match_offset(
     long_overlap_vote_mult: float = 1.0,
     run_gap_mult: float = 1.5,
     mutual_overlap_ratio_min: float = 0.0,
+    rank_candidates: bool = False,
 ) -> tuple[bool, float | None, int, float]:
     """Vote on the time offset between two hash sequences: (match, offset_s, votes, overlap_s)."""
     if not seq_a or not seq_b:
@@ -110,6 +111,7 @@ def audio_match_offset(
         lsh_chunks=lsh_chunks,
         brute_limit=brute_limit,
         max_candidates_per_frame=max_candidates_per_frame,
+        rank_candidates=rank_candidates,
     ):
         bin_key = int(round((t_b - t_a) / bin_s))
         hist[bin_key] = hist.get(bin_key, 0) + 1

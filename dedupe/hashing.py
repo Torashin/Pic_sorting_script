@@ -140,10 +140,13 @@ def collect_lsh_candidates(
     tables: list[dict[int, list[int]]],
     layout: list[tuple[int, int]],
     max_candidates_per_frame: int | None,
+    rank_candidates: bool = False,
 ) -> list[int]:
     """
     Collect candidate indices from LSH buckets with bounded memory.
     For very hot buckets, sample deterministically instead of materializing giant unions.
+    rank_candidates keeps the most-shared indices rather than a sample when there are
+    too many. Audio needs it; timeline results are tuned on the sample.
     """
     bucket_lists: list[list[int]] = []
     total_bucket_items = 0
@@ -164,16 +167,20 @@ def collect_lsh_candidates(
             candidates.update(bucket)
         return list(candidates)
 
-    # Small enough: count every candidate exactly, and keep the best if there are too many.
+    # Small enough: build the exact union, then cut it down if needed.
     if total_bucket_items <= max(20_000, max_cands * 20):
-        if total_bucket_items > max_cands:
+        if rank_candidates and total_bucket_items > max_cands:
             shared = np.bincount(np.fromiter(chain.from_iterable(bucket_lists), np.intp, total_bucket_items))
             if np.count_nonzero(shared) > max_cands:
                 return _most_shared(shared, max_cands)
         candidates_exact: set[int] = set()
         for bucket in bucket_lists:
             candidates_exact.update(bucket)
-        return list(candidates_exact)
+        if len(candidates_exact) <= max_cands:
+            return list(candidates_exact)
+        cand_list = sorted(candidates_exact)
+        step = max(1, len(cand_list) // max_cands)
+        return cand_list[::step][:max_cands]
 
     # Hot-bucket path: deterministic sampling without giant unions.
     picked: set[int] = set()
@@ -215,6 +222,7 @@ def iter_hash_matches(
     brute_limit: int | None,
     max_candidates_per_frame: int | None,
     later_only: bool = False,
+    rank_candidates: bool = False,
 ):
     """
     Yield (t_a, t_b, hamming) for every near-identical hash pair.
@@ -235,6 +243,7 @@ def iter_hash_matches(
             tables=tables,
             layout=layout,
             max_candidates_per_frame=max_candidates_per_frame,
+            rank_candidates=rank_candidates,
         ):
             if later_only and j <= i:
                 continue
