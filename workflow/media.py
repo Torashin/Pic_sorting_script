@@ -265,25 +265,12 @@ def align_clip_to_keyframes(
     )
 
 
-def remux_clip_lossless(
-    input_path: str,
-    output_path: str,
-    *,
-    start_s: float,
-    end_s: float,
-    start_keyframe_mode: str = "cover",
-    end_keyframe_mode: str = "cover",
-) -> KeyframeAlignedClip:
+def remux_clip_lossless(input_path: str, output_path: str, **request) -> KeyframeAlignedClip:
+    """Cut without re-encoding. request is what align_clip_to_keyframes takes."""
     input_path = str(input_path)
     output_path = str(output_path)
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-    aligned = align_clip_to_keyframes(
-        input_path,
-        start_s=start_s,
-        end_s=end_s,
-        start_keyframe_mode=start_keyframe_mode,
-        end_keyframe_mode=end_keyframe_mode,
-    )
+    aligned = align_clip_to_keyframes(input_path, **request)
     seek = [] if aligned.seek_s is None else ["-ss", f"{aligned.seek_s:.6f}"]
     cmd = [
         "ffmpeg",
