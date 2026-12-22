@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import contextlib
 import os
 import time
 from dataclasses import dataclass
@@ -40,6 +41,17 @@ class VisualConfig:
     use_gpu: bool
 
 
+@contextlib.contextmanager
+def _cancel_on_interrupt(pool: concurrent.futures.ThreadPoolExecutor):
+    """On Ctrl+C, drop the queued files and keep what has been computed."""
+    try:
+        yield
+    except KeyboardInterrupt:
+        pool.shutdown(wait=False, cancel_futures=True)
+        VideoHashStore().save_if_dirty()
+        raise
+
+
 def _process_video(task: tuple[str, int], run: ScanRun, *, need_legacy: bool) -> VisualFile | None:
     """Read one file's duration and size, plus its legacy hashes when the mode needs them."""
     path, fid = task
@@ -66,7 +78,7 @@ def _load_files(run: ScanRun, need_legacy: bool) -> list[VisualFile]:
     print(f"[stage] metadata scan - need_legacy={need_legacy} - {total} file(s)")
     t0 = time.time()
     files = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=MAX_WORKERS) as pool, _cancel_on_interrupt(pool):
         # Keep file order: matching and report order must not depend on which file finishes first.
         results = pool.map(lambda t: _process_video(t, run, need_legacy=need_legacy), tasks)
         for done, found in enumerate(results, 1):
@@ -97,7 +109,7 @@ def _precompute_anchors(files: list[VisualFile], run: ScanRun) -> tuple[list[Vis
     def build(path):
         return vhs.get_anchors(path, window_s=ANCHOR_WINDOW_S, step_s=ANCHOR_STEP_S)[0]
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=ANCHOR_WORKERS) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=ANCHOR_WORKERS) as pool, _cancel_on_interrupt(pool):
         futures = {pool.submit(build, p): idx for idx, p in enumerate(paths)}
         done_count = 0
         last_print = 0.0
@@ -147,32 +159,52 @@ def _all_pairs(files: list[VisualFile], run: ScanRun) -> set[tuple[int, int]]:
     return pairs
 
 
+def _neighbours(files: list[VisualFile], self_compare: bool, cfg: VisualConfig):
+    """
+    Yield (i, j, distance) for each file's nearest average hashes. Without
+    self-compare only other folders are searched, so look-alikes in a file's own
+    folder cannot crowd out its match.
+    """
+    if not files:
+        return
+    mat = np.stack([hex_to_vec(f.avg_hex) for f in files]).astype("float32")
+    everyone = list(range(len(files)))
+    if self_compare:
+        searches = [(everyone, everyone)]
+    else:
+        searches = [
+            ([i for i in everyone if files[i].fid == fid], [i for i in everyone if files[i].fid != fid])
+            for fid in sorted({f.fid for f in files})
+        ]
+    for queries, targets in searches:
+        if not targets:
+            continue
+        index = faiss.IndexFlatL2(mat.shape[1])
+        if cfg.use_gpu and hasattr(faiss, "StandardGpuResources"):  # absent from faiss-cpu
+            res = faiss.StandardGpuResources()
+            index = faiss.index_cpu_to_gpu(res, 0, index)
+        index.add(mat[targets])
+        D, I = index.search(mat[queries], min(cfg.top_k + 1, len(targets)))
+        for i, drow, idxrow in zip(queries, D, I):
+            for dist, k in zip(drow, idxrow):
+                yield i, targets[k], float(dist)
+
+
 def _faiss_pairs(files: list[VisualFile], run: ScanRun, cfg: VisualConfig):
     """Shortlist pairs whose legacy average hashes are close: (pairs, distance by index pair)."""
     print(f"[stage] FAISS shortlist (legacy avg hash) - {len(files)} vector(s)")
-    mat = np.stack([hex_to_vec(f.avg_hex) for f in files]).astype("float32")
-    index = faiss.IndexFlatL2(mat.shape[1])
-    if cfg.use_gpu and hasattr(faiss, "StandardGpuResources"):  # absent from faiss-cpu
-        res = faiss.StandardGpuResources()
-        index = faiss.index_cpu_to_gpu(res, 0, index)
-    index.add(mat)
-    D, I = index.search(mat, cfg.top_k + 1)
-    print("[find_video_duplicates] FAISS search done", flush=True)
-
     folder_ids = [f.fid for f in files]
     paths = [f.path for f in files]
     pairs = set()
     distances = {}
-    for i, (drow, idxrow) in enumerate(zip(D, I)):
-        for dist, j in zip(drow, idxrow):
-            if i == j:
-                continue
-            distances[(i, j)] = float(dist)
-            if run.is_same_file(paths[i], paths[j]) or dist > cfg.faiss_threshold:
-                continue
-            if not run.self_compare and folder_ids[i] == folder_ids[j]:
-                continue
-            pairs.add(order_pair(i, j, folder_ids, paths, run.prefer_folder))
+    for i, j, dist in _neighbours(files, run.self_compare, cfg):
+        if i == j:
+            continue
+        distances[(i, j)] = dist
+        if run.is_same_file(paths[i], paths[j]) or dist > cfg.faiss_threshold:
+            continue
+        pairs.add(order_pair(i, j, folder_ids, paths, run.prefer_folder))
+    print("[find_video_duplicates] FAISS search done", flush=True)
     print(f"[find_video_duplicates] {len(pairs)} candidate pairs", flush=True)
     return pairs, distances
 

@@ -1,6 +1,9 @@
 """The duplicate scans: pair order, folder listing, unreadable files and reports."""
 
+import contextlib
+import io
 import os
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -10,7 +13,9 @@ import pandas as pd
 from find_helpers import FakeStore, VideoFolders, noise, timed
 
 from dedupe.pair_eval import iter_pair_results
+from dedupe.scan_config import ScanRun
 from dedupe.video_files import file_identities, list_videos
+from dedupe.visual_mode import VisualConfig, VisualFile, _faiss_pairs
 
 
 class PairOrderTests(unittest.TestCase):
@@ -81,3 +86,35 @@ class UnreadableTests(VideoFolders):
             self.scan(FakeStore(), [self.root / "a", self.root / "b"], "timeline",
                       export_report=True, report_path=str(report))
         self.assertEqual(len(pd.read_excel(report, sheet_name="Skipped Pairs")), 1)
+
+
+class LegacyShortlistTests(unittest.TestCase):
+    def test_same_folder_look_alikes_cannot_crowd_out_the_other_folder(self):
+        paths = [f"a/clip_{n}.mp4" for n in range(6)]
+        files = [VisualFile(p, 0, 1, 60.0, "0" * 16, []) for p in paths]
+        files.append(VisualFile("b/tape_b.mp4", 1, 1, 60.0, "0" * 15 + "3", []))
+        run = ScanRun([], False, 0, None, None, 0.0, "", False, False, {})
+        cfg = VisualConfig("legacy", faiss_threshold=10, align_threshold=1, align_offset_limit_s=1,
+                           top_k=5, use_gpu=False)
+        with contextlib.redirect_stdout(io.StringIO()):
+            pairs, _distances = _faiss_pairs(files, run, cfg)
+        self.assertEqual(pairs, {(n, 6) for n in range(6)})
+
+
+class InterruptTests(VideoFolders):
+    def test_ctrl_c_drops_the_files_still_queued(self):
+        for n in range(10):
+            self.video(f"a/tape_{n}.mp4")
+        read = []
+
+        class Interrupted(FakeStore):
+            def get_anchors(self, path, **options):
+                read.append(path)
+                if len(read) == 1:
+                    raise KeyboardInterrupt
+                time.sleep(0.2)
+                return super().get_anchors(path, **options)
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.scan(Interrupted(), [self.root / "a"], "anchors")
+        self.assertLess(len(read), 4)
