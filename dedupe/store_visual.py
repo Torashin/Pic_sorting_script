@@ -37,17 +37,27 @@ class VisualBlocks:
         mtime = os.path.getmtime(filepath)
         entry = self._data.get(filepath)
 
-        if not entry or entry.get("mtime") != mtime or "avg" not in entry or "seq" not in entry:
+        if (
+            not entry
+            or entry.get("mtime") != mtime
+            or "avg" not in entry
+            or "seq" not in entry
+            or self.size_changed(entry, "seq_size", filepath)
+        ):
+            size = os.path.getsize(filepath)
             seq_pairs = sample_hashes_with_times(filepath)
             avg_hex   = average_hex(seq_pairs)
-            # Update in place: the same entry also holds the audio, timeline and OCR results.
-            self._data.setdefault(filepath, {}).update(mtime=mtime, avg=avg_hex, seq=seq_pairs)
-            self._dirty = True
-            self._new_count += 1
+            with self._lock:
+                # Update in place: the same entry also holds the audio, timeline and OCR results.
+                self._data.setdefault(filepath, {}).update(mtime=mtime, seq_size=size, avg=avg_hex, seq=seq_pairs)
+                self._dirty = True
+                self._new_count += 1
+                save_now = self._new_count >= SAVE_EVERY
+                if save_now:
+                    self._new_count = 0
             print(f"[HashStore] NEW {Path(filepath).name} ({len(seq_pairs)} samples)", flush=True)
-            if self._new_count >= SAVE_EVERY:
+            if save_now:
                 self.save_if_dirty()
-                self._new_count = 0
             return avg_hex, seq_pairs
 
         print(f"[HashStore] CACHE {Path(filepath).name}", flush=True)
@@ -144,6 +154,8 @@ class VisualBlocks:
                 return False
             if file_mtime is None:
                 return True
+            if self.size_changed(block, "size", path):
+                return False
             try:
                 return abs(float(block.get("mtime", 0.0) or 0.0) - file_mtime) <= 0.5
             except Exception:

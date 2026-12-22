@@ -76,8 +76,9 @@ class TimestampBlocks:
         if stale:
             data.update(refreshed)
             data["summary_version"] = int(TIMESTAMP_SUMMARY_VERSION)
-            cached["data"] = data
-            self._dirty = True
+            with self._lock:
+                cached["data"] = data
+                self._dirty = True
         return {"params": status["params"], "data": dict(cached.get("data", {}))}
 
     def put_timestamp_scan(
