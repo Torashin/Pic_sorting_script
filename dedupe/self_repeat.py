@@ -8,6 +8,7 @@ from dedupe.hashing import build_audio_lsh, collect_lsh_candidates, hamming_int,
 from dedupe.intervals import merge_intervals_simple
 from dedupe.settings import (
     TIMELINE_A_SELF_REPEAT_BIN_NEIGHBOR_BINS,
+    TIMELINE_A_SELF_REPEAT_CACHE_VERSION,
     TIMELINE_A_SELF_REPEAT_HAMMING_THRESH,
     TIMELINE_A_SELF_REPEAT_MAX_SEQ_POINTS,
     TIMELINE_A_SELF_REPEAT_MIN_BIN_VOTES,
@@ -21,6 +22,27 @@ from dedupe.settings import (
     TIMELINE_RUN_GAP_MULT,
     TIMELINE_STEP_S,
 )
+
+
+def self_repeat_params() -> dict:
+    """Return the settings that a cached result depends on."""
+    return {
+        "version": int(TIMELINE_A_SELF_REPEAT_CACHE_VERSION),
+        "hamming_thresh": int(TIMELINE_A_SELF_REPEAT_HAMMING_THRESH),
+        "min_segment_s": float(TIMELINE_A_SELF_REPEAT_MIN_SEGMENT_S),
+        "min_bin_votes": int(TIMELINE_A_SELF_REPEAT_MIN_BIN_VOTES),
+        "neighbor_bins": int(TIMELINE_A_SELF_REPEAT_BIN_NEIGHBOR_BINS),
+        "min_offset_s": float(TIMELINE_A_SELF_REPEAT_MIN_OFFSET_S),
+        "max_seq_points": int(TIMELINE_A_SELF_REPEAT_MAX_SEQ_POINTS),
+        "step_s": float(TIMELINE_STEP_S),
+        "bin_s": float(TIMELINE_BIN_S),
+        "lsh_chunks": int(TIMELINE_LSH_CHUNKS),
+        "brute_limit": None if TIMELINE_BRUTE_MAX is None else int(TIMELINE_BRUTE_MAX),
+        "max_candidates_per_frame": (
+            None if TIMELINE_MAX_CANDIDATES_PER_FRAME is None else int(TIMELINE_MAX_CANDIDATES_PER_FRAME)
+        ),
+        "run_gap_mult": float(TIMELINE_RUN_GAP_MULT),
+    }
 
 
 def detect_self_repeat_segments_from_timeline_hashes(

@@ -51,16 +51,9 @@ class TimestampBlocks:
         params = timestamp_params(step_s, frame_w, frame_h)
         return self.inspect_block(path, "osd_dates", "timestamp", params)
 
-    def get_timestamp_scan(
-        self,
-        path: str,
-        *,
-        step_s: float = TIMESTAMP_SCAN_STEP_S,
-        frame_w: int = TIMESTAMP_SCAN_FRAME_W,
-        frame_h: int = TIMESTAMP_SCAN_FRAME_H,
-    ) -> dict:
+    def get_timestamp_scan(self, path: str, **scan_args) -> dict:
         """Return a cached scan, redoing its summary if the summary rules have changed."""
-        status = self.inspect_timestamp_cache(path, step_s=step_s, frame_w=frame_w, frame_h=frame_h)
+        status = self.inspect_timestamp_cache(path, **scan_args)
         if not status["cache_hit"]:
             raise KeyError(f"No usable timestamp scan cached for {path}")
 

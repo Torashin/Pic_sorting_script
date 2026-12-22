@@ -13,6 +13,7 @@ from dedupe.dead_regions import (
 from dedupe.self_repeat import (
     deserialize_self_repeat_info,
     detect_self_repeat_segments_from_timeline_hashes,
+    self_repeat_params,
     serialize_self_repeat_info,
 )
 from dedupe.settings import (
@@ -23,15 +24,7 @@ from dedupe.settings import (
     AUDIO_RMS_THRESH_DB,
     AUDIO_TARGET_SR,
     AUDIO_WIN_S,
-    TIMELINE_A_SELF_REPEAT_BIN_NEIGHBOR_BINS,
-    TIMELINE_A_SELF_REPEAT_CACHE_VERSION,
     TIMELINE_A_SELF_REPEAT_HAMMING_THRESH,
-    TIMELINE_A_SELF_REPEAT_MAX_SEQ_POINTS,
-    TIMELINE_A_SELF_REPEAT_MIN_BIN_VOTES,
-    TIMELINE_A_SELF_REPEAT_MIN_OFFSET_S,
-    TIMELINE_A_SELF_REPEAT_MIN_SEGMENT_S,
-    TIMELINE_BIN_S,
-    TIMELINE_BRUTE_MAX,
     TIMELINE_INTERNAL_DEAD_AUDIO_GAP_MIN_S,
     TIMELINE_INTERNAL_DEAD_BLACK_MEAN_MAX,
     TIMELINE_INTERNAL_DEAD_BLACK_STD_MAX,
@@ -42,10 +35,6 @@ from dedupe.settings import (
     TIMELINE_INTERNAL_DEAD_VISUAL_FRAME_H,
     TIMELINE_INTERNAL_DEAD_VISUAL_FRAME_W,
     TIMELINE_INTERNAL_DEAD_VISUAL_SAMPLE_COUNT,
-    TIMELINE_LSH_CHUNKS,
-    TIMELINE_MAX_CANDIDATES_PER_FRAME,
-    TIMELINE_RUN_GAP_MULT,
-    TIMELINE_STEP_S,
 )
 
 
@@ -112,24 +101,7 @@ class AnalysisBlocks:
         return confirmed, False
 
     def inspect_a_self_repeat_cache(self, path: str) -> dict:
-        params = {
-            "version": int(TIMELINE_A_SELF_REPEAT_CACHE_VERSION),
-            "hamming_thresh": int(TIMELINE_A_SELF_REPEAT_HAMMING_THRESH),
-            "min_segment_s": float(TIMELINE_A_SELF_REPEAT_MIN_SEGMENT_S),
-            "min_bin_votes": int(TIMELINE_A_SELF_REPEAT_MIN_BIN_VOTES),
-            "neighbor_bins": int(TIMELINE_A_SELF_REPEAT_BIN_NEIGHBOR_BINS),
-            "min_offset_s": float(TIMELINE_A_SELF_REPEAT_MIN_OFFSET_S),
-            "max_seq_points": int(TIMELINE_A_SELF_REPEAT_MAX_SEQ_POINTS),
-            "step_s": float(TIMELINE_STEP_S),
-            "bin_s": float(TIMELINE_BIN_S),
-            "lsh_chunks": int(TIMELINE_LSH_CHUNKS),
-            "brute_limit": None if TIMELINE_BRUTE_MAX is None else int(TIMELINE_BRUTE_MAX),
-            "max_candidates_per_frame": (
-                None if TIMELINE_MAX_CANDIDATES_PER_FRAME is None else int(TIMELINE_MAX_CANDIDATES_PER_FRAME)
-            ),
-            "run_gap_mult": float(TIMELINE_RUN_GAP_MULT),
-        }
-        return self.inspect_block(path, "a_self_repeat", "a_self_repeat", params)
+        return self.inspect_block(path, "a_self_repeat", "a_self_repeat", self_repeat_params())
 
     def get_a_self_repeat_analysis(
         self,
@@ -144,20 +116,7 @@ class AnalysisBlocks:
         if seq is None:
             seq = self.get_timeline_seq(path)
         repeat_info = detect_self_repeat_segments_from_timeline_hashes(
-            seq,
-            total_bits=64,
-            hamming_thresh=TIMELINE_A_SELF_REPEAT_HAMMING_THRESH,
-            bin_s=TIMELINE_BIN_S,
-            step_s=TIMELINE_STEP_S,
-            lsh_chunks=TIMELINE_LSH_CHUNKS,
-            brute_limit=TIMELINE_BRUTE_MAX,
-            max_candidates_per_frame=TIMELINE_MAX_CANDIDATES_PER_FRAME,
-            run_gap_mult=TIMELINE_RUN_GAP_MULT,
-            min_segment_s=TIMELINE_A_SELF_REPEAT_MIN_SEGMENT_S,
-            min_bin_votes=TIMELINE_A_SELF_REPEAT_MIN_BIN_VOTES,
-            neighbor_bins=TIMELINE_A_SELF_REPEAT_BIN_NEIGHBOR_BINS,
-            min_offset_s=TIMELINE_A_SELF_REPEAT_MIN_OFFSET_S,
-            max_seq_points=TIMELINE_A_SELF_REPEAT_MAX_SEQ_POINTS,
+            seq, hamming_thresh=TIMELINE_A_SELF_REPEAT_HAMMING_THRESH,
         )
         self.put_block(path, "a_self_repeat", {
             "mtime": status["mtime"],
@@ -167,53 +126,35 @@ class AnalysisBlocks:
         return repeat_info, False
 
     def inspect_audio_fingerprint_cache(
-        self,
-        path: str,
-        *,
-        target_sr: int = AUDIO_TARGET_SR,
-        win_s: float = AUDIO_WIN_S,
-        hop_s: float = AUDIO_HOP_S,
-        n_bands: int = AUDIO_N_BANDS,
-        min_freq: float = AUDIO_MIN_FREQ,
-        max_freq: float = AUDIO_MAX_FREQ,
-        rms_thresh_db: float | None = AUDIO_RMS_THRESH_DB,
+        self, path: str, *, rms_thresh_db: float | None = AUDIO_RMS_THRESH_DB,
     ) -> dict:
         params = {
             "version": 1,
-            "sr": int(target_sr),
-            "win_s": float(win_s),
-            "hop_s": float(hop_s),
-            "bands": int(n_bands),
-            "min_freq": float(min_freq),
-            "max_freq": float(max_freq),
+            "sr": int(AUDIO_TARGET_SR),
+            "win_s": float(AUDIO_WIN_S),
+            "hop_s": float(AUDIO_HOP_S),
+            "bands": int(AUDIO_N_BANDS),
+            "min_freq": float(AUDIO_MIN_FREQ),
+            "max_freq": float(AUDIO_MAX_FREQ),
             "rms_thresh_db": rms_thresh_db if rms_thresh_db is None else float(rms_thresh_db),
         }
         return self.inspect_block(path, "audio", "audio", params)
 
     def get_audio_fingerprint(
-        self,
-        path: str,
-        *,
-        target_sr: int = AUDIO_TARGET_SR,
-        win_s: float = AUDIO_WIN_S,
-        hop_s: float = AUDIO_HOP_S,
-        n_bands: int = AUDIO_N_BANDS,
-        min_freq: float = AUDIO_MIN_FREQ,
-        max_freq: float = AUDIO_MAX_FREQ,
-        rms_thresh_db: float | None = AUDIO_RMS_THRESH_DB,
+        self, path: str, *, rms_thresh_db: float | None = AUDIO_RMS_THRESH_DB,
     ) -> dict:
-        settings = {
-            "target_sr": target_sr,
-            "win_s": win_s,
-            "hop_s": hop_s,
-            "n_bands": n_bands,
-            "min_freq": min_freq,
-            "max_freq": max_freq,
-            "rms_thresh_db": rms_thresh_db,
-        }
-        status = self.inspect_audio_fingerprint_cache(path, **settings)
+        status = self.inspect_audio_fingerprint_cache(path, rms_thresh_db=rms_thresh_db)
         if not status["cache_hit"]:
-            data = compute_audio_fingerprints(path, **settings)
+            data = compute_audio_fingerprints(
+                path,
+                target_sr=AUDIO_TARGET_SR,
+                win_s=AUDIO_WIN_S,
+                hop_s=AUDIO_HOP_S,
+                n_bands=AUDIO_N_BANDS,
+                min_freq=AUDIO_MIN_FREQ,
+                max_freq=AUDIO_MAX_FREQ,
+                rms_thresh_db=rms_thresh_db,
+            )
             self.put_block(path, "audio", {
                 "mtime": status["mtime"],
                 "params": status["params"],
