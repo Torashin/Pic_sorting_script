@@ -17,6 +17,7 @@
 """Parse dates from names and choose the date a file is sorted by."""
 
 import os
+import re
 from datetime import datetime
 
 import datefinder
@@ -50,7 +51,7 @@ def parentdirname(pathstr, levels=1):
         pathstr = os.path.split(pathstr)[0]
         i = i + 1
     dirname = os.path.split(pathstr)[1]
-    dirname = dirname.replace("_1", "")
+    dirname = re.sub(r"_1$", "", dirname)
     return dirname
 
 
