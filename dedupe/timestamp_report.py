@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from typing import NamedTuple
 
 import pandas as pd
 from openpyxl import load_workbook
@@ -15,11 +16,7 @@ from dedupe.timestamps import summarize_osd_candidates, timestamp_summary_differ
 from dedupe.video_files import normalize_path
 
 
-def _refresh_timestamp_report_from_cache(
-    report_path: str,
-    *,
-    paths: list[str] | None = None,
-) -> int:
+def _refresh_timestamp_report_from_cache(report_path: str) -> int:
     """
     Refresh stale month/year summary fields in dedupe_timestamps.xlsx from cached OCR
     candidates, without rescanning video frames.
@@ -29,8 +26,6 @@ def _refresh_timestamp_report_from_cache(
     """
     if not report_path or not os.path.exists(report_path):
         return 0
-
-    wanted_norms = {normalize_path(p) for p in (paths or []) if isinstance(p, str) and p.strip()}
 
     try:
         wb = load_workbook(report_path)
@@ -69,8 +64,6 @@ def _refresh_timestamp_report_from_cache(
         if not isinstance(path_cell, str) or not path_cell.strip():
             continue
         path_str = path_cell.strip()
-        if wanted_norms and normalize_path(path_str) not in wanted_norms:
-            continue
 
         entry = vhs._data.get(path_str) or {}
         cached = entry.get("osd_dates") if isinstance(entry, dict) else None
@@ -137,93 +130,53 @@ def _refresh_timestamp_report_from_cache(
     return changed_rows
 
 
-def remux_segment_summary(
-    seg_status: str,
-    seg_len_s: float,
-    uncertain_overlap_s: float,
-) -> str:
-    def _fmt(seconds: float) -> str:
-        total = max(0, int(round(float(seconds))))
-        h = total // 3600
-        m = (total % 3600) // 60
-        s = total % 60
-        return f"{h:d}:{m:02d}:{s:02d}"
-
-    seg_len_s = max(0.0, float(seg_len_s))
-    uncertain_overlap_s = max(0.0, min(seg_len_s, float(uncertain_overlap_s)))
-    if seg_len_s <= 0.0:
-        return "snippet: empty interval"
-    if seg_status == "definite_unique":
-        return f"snippet: definite unique; duration {_fmt(seg_len_s)}"
-    if seg_status == "borderline_maybe_match":
-        return (
-            f"snippet: borderline maybe match; duration {_fmt(seg_len_s)}; "
-            f"borderline across entire snippet"
-        )
-    if seg_status == "uncertain_unresolved":
-        return (
-            f"snippet: unresolved/uncertain; duration {_fmt(seg_len_s)}; "
-            f"no confirmed B-side location"
-        )
-    uncertain_pct = 100.0 * (uncertain_overlap_s / seg_len_s) if seg_len_s > 0.0 else 0.0
-    return (
-        f"snippet: mixed unique and borderline; duration {_fmt(seg_len_s)}; "
-        f"borderline in ~{uncertain_pct:.1f}% of snippet"
-    )
+class TapeDates(NamedTuple):
+    """The dates read off one tape's picture."""
+    start: str = ""
+    end: str = ""
+    span_months: int = 0
+    hits: int = 0
+    out_of_order: bool = False
 
 
-def load_timestamp_metadata_from_report(timestamp_report_path: str | None) -> dict[str, dict]:
-    timestamp_map: dict[str, dict] = {}
-    ts_path = timestamp_report_path
-    if ts_path is None:
-        default_ts_path = os.path.join(REPORTS_DIR, "dedupe_timestamps.xlsx")
-        if os.path.exists(default_ts_path):
-            ts_path = default_ts_path
-    if not ts_path or (not os.path.exists(ts_path)):
-        return timestamp_map
+NO_DATES = TapeDates()
+
+
+def load_tape_dates(report_path: str | None) -> dict[str, TapeDates]:
+    """Read the timestamp report as {normalised path: dates}."""
+    if report_path is None:
+        report_path = os.path.join(REPORTS_DIR, "dedupe_timestamps.xlsx")
+    if not os.path.exists(report_path):
+        return {}
+    dates: dict[str, TapeDates] = {}
     try:
-        _refresh_timestamp_report_from_cache(ts_path)
-        ts_df = pd.read_excel(ts_path)
-        if ts_df.empty:
-            return timestamp_map
-        cols_norm = {normalize_col_name(c): c for c in ts_df.columns}
-        c_path = cols_norm.get("file_path") or cols_norm.get("file") or cols_norm.get("path")
-        c_start = cols_norm.get("osd_month_year_start")
-        c_end = cols_norm.get("osd_month_year_end")
-        c_span = cols_norm.get("osd_month_year_span_months")
-        c_hits = cols_norm.get("osd_candidate_hits") or cols_norm.get("ym_hits")
-        c_status = cols_norm.get("status")
-        c_out = cols_norm.get("osd_out_of_order_in_video")
-
-        def _to_int_safe(v) -> int:
-            num = pd.to_numeric(v, errors="coerce")
-            if pd.isna(num):
-                return 0
-            try:
-                return int(num)
-            except Exception:
-                return 0
-
+        _refresh_timestamp_report_from_cache(report_path)
+        df = pd.read_excel(report_path)
+        cols = {normalize_col_name(c): c for c in df.columns}
+        c_path = cols.get("file_path") or cols.get("file") or cols.get("path")
+        c_start = cols.get("osd_month_year_start")
+        c_end = cols.get("osd_month_year_end")
+        c_span = cols.get("osd_month_year_span_months")
+        c_hits = cols.get("osd_candidate_hits") or cols.get("ym_hits")
+        c_order = cols.get("osd_out_of_order_in_video")
         if not (c_path and c_start and c_end):
-            print(
-                f"[consolidate] warning: timestamp report missing required columns in {ts_path}",
-                flush=True,
-            )
-            return timestamp_map
-
-        for _, row in ts_df.iterrows():
-            p = row.get(c_path)
-            if not isinstance(p, str) or not p.strip():
-                continue
-            norm = normalize_path(p)
-            timestamp_map[norm] = {
-                "start": str(row.get(c_start, "") or ""),
-                "end": str(row.get(c_end, "") or ""),
-                "span_months": _to_int_safe(row.get(c_span)) if c_span else 0,
-                "hits": _to_int_safe(row.get(c_hits)) if c_hits else 0,
-                "status": str(row.get(c_status, "") or "") if c_status else "",
-                "out_of_order": bool(row.get(c_out, False)) if c_out else False,
-            }
+            print(f"[consolidate] warning: timestamp report missing required columns in {report_path}", flush=True)
+            return {}
+        for _, row in df.iterrows():
+            path = row[c_path]
+            if isinstance(path, str) and path.strip():
+                dates[normalize_path(path)] = TapeDates(
+                    start=str(row[c_start] or ""),
+                    end=str(row[c_end] or ""),
+                    span_months=_whole_number(row.get(c_span)),
+                    hits=_whole_number(row.get(c_hits)),
+                    out_of_order=bool(row.get(c_order, False)),
+                )
     except Exception as e:
-        print(f"[consolidate] warning: failed reading timestamp report {ts_path}: {e}", flush=True)
-    return timestamp_map
+        print(f"[consolidate] warning: failed reading timestamp report {report_path}: {e}", flush=True)
+    return dates
+
+
+def _whole_number(value) -> int:
+    number = pd.to_numeric(value, errors="coerce")
+    return 0 if pd.isna(number) else int(number)

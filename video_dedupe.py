@@ -15,6 +15,7 @@ from audio_processing import ffprobe_duration_seconds
 from dedupe.anchors import compare_anchors, decide_subset_match
 from dedupe.coverage_views import build_coverage_views
 from dedupe.find import find_video_duplicates, list_videos_missing_duplicates  # noqa: F401
+from dedupe.coverage_text import segment_summary as remux_segment_summary
 from dedupe.frame_probes import (
     build_timeline_descriptor_grid,
     sample_segment_probe_descriptors,
@@ -27,6 +28,7 @@ from dedupe.intervals import (
     merge_intervals_simple,
     parse_segments_text,
 )
+from dedupe.match_table import add_confidence, add_dates, add_timeline_placement, read_match_reports
 from dedupe.pair_match import (
     audio_match_offset,
     resolve_timeline_speed_search,
@@ -40,6 +42,7 @@ from dedupe.playable import (
 from dedupe.report_files import (
     backup_reports,
     infer_mode_from_path,
+    export_excel,
     open_excel_file,
     resolve_report_path,
 )
@@ -103,12 +106,13 @@ from dedupe.settings import (
     TIMESTAMP_SCAN_WORKERS,
 )
 from dedupe.text import format_duration_auto, normalize_col_name, safe_text_cell
+from dedupe.text import format_duration_auto, format_mmss, safe_text_cell
 from dedupe.timeline_fit import timeline_postfit_details
-from dedupe.timestamp_report import load_timestamp_metadata_from_report, remux_segment_summary
+from dedupe.timestamp_report import load_tape_dates
 from dedupe.timestamp_scan import scan_video_timestamps
 from dedupe.timestamps import summarize_osd_candidates
 from dedupe.tuning import auto_tune_timeline_from_reports
-from dedupe.video_files import canonicalize_pair, list_videos_in_folder, normalize_path
+from dedupe.video_files import list_videos_in_folder, normalize_path
 from dedupe.workbook_state import (
     B_GROUP_COMPARE_SHEET_COLUMNS,
     REMUX_PLAN_SHEET_COLUMNS,
@@ -156,57 +160,6 @@ def consolidate_dedupe_reports(
     if output_path is None:
         output_path = os.path.join(REPORTS_DIR, "dedupe_consolidated.xlsx")
 
-    # Track mode names and merged rows keyed by canonicalized paths.
-    mode_names: list[str] = []
-    rows_by_key: dict[tuple[str, str], dict] = {}
-
-    def _unique_mode_name(base: str) -> str:
-        mode = base
-        n = 2
-        while mode in mode_names:
-            mode = f"{base}_{n}"
-            n += 1
-        mode_names.append(mode)
-        return mode
-
-    def _ingest_df(mode: str, df: pd.DataFrame, source_label: str) -> None:
-        if df.empty:
-            print(f"[consolidate] Empty report: {source_label}")
-            return
-
-        cols_norm = {normalize_col_name(c): c for c in df.columns}
-        col_a = cols_norm.get("file_a") or cols_norm.get("file_a_path") or cols_norm.get("file_a_full")
-        col_b = cols_norm.get("file_b") or cols_norm.get("file_b_path") or cols_norm.get("file_b_full")
-        if not col_a or not col_b:
-            raise ValueError(f"Report {source_label} missing file_a/file_b columns.")
-
-        for _, row in df.iterrows():
-            file_a = row.get(col_a)
-            file_b = row.get(col_b)
-            if not isinstance(file_a, str) or not isinstance(file_b, str):
-                continue
-
-            a, b = canonicalize_pair(file_a, file_b, folder_a, folder_b)
-            key = (os.path.normcase(os.path.normpath(a)), os.path.normcase(os.path.normpath(b)))
-
-            if key not in rows_by_key:
-                rows_by_key[key] = {"file_a": a, "file_b": b}
-
-            rows_by_key[key][f"matched_by_{mode}"] = True
-
-            # Carry over metrics (mode-prefixed) when present.
-            for col in df.columns:
-                if col in (col_a, col_b):
-                    continue
-                val = row.get(col)
-                if pd.isna(val):
-                    continue
-                out_col = f"{mode}__{col}"
-                if out_col not in rows_by_key[key]:
-                    rows_by_key[key][out_col] = val
-
-    any_sources = False
-
     if report_paths is None:
         report_paths = [
             os.path.join(REPORTS_DIR, "dedupe_anchors.xlsx"),
@@ -214,83 +167,25 @@ def consolidate_dedupe_reports(
             os.path.join(REPORTS_DIR, "dedupe_audio.xlsx"),
             os.path.join(REPORTS_DIR, "dedupe_timeline.xlsx"),
         ]
-    if report_paths:
-        for requested_path in report_paths:
-            resolved_path, used_archive = resolve_report_path(requested_path)
-            if not resolved_path:
-                print(f"[consolidate] Skipping missing report: {requested_path}")
-                continue
-            if used_archive:
-                print(
-                    f"[consolidate] Using archived fallback for {requested_path}: {resolved_path}",
-                    flush=True,
-                )
-            # Infer mode from the requested canonical path so archived timestamped
-            # filenames still map to stable mode labels (e.g., timeline/anchors).
-            mode = _unique_mode_name(infer_mode_from_path(requested_path))
-            df = pd.read_excel(resolved_path)
-            _ingest_df(mode, df, resolved_path)
-            any_sources = True
-
-    if not any_sources:
-        raise FileNotFoundError(
-            "No report paths/DataFrames provided and no canonical dedupe reports found in reports/."
-        )
-
-    # Build consolidated DataFrame with missing flags defaulting to False.
-    records = []
-    for key, rec in rows_by_key.items():
-        rec_out = dict(rec)
-        for mode in mode_names:
-            rec_out.setdefault(f"matched_by_{mode}", False)
-        modes_list = [m for m in mode_names if rec_out.get(f"matched_by_{m}")]
-        rec_out["modes"] = ", ".join(modes_list)
-        records.append(rec_out)
-
-    df_out = pd.DataFrame(records)
+    df_out, metrics = read_match_reports(report_paths, folder_a, folder_b)
     if df_out.empty:
         print("[consolidate] No rows to export.")
         return df_out
+    mode_names = list(metrics)
 
-    def _norm_metric_key(name: str) -> str:
-        return "".join(ch if ch.isalnum() else "_" for ch in name.lower())
-
-    def _metric_map_for_mode(mode: str) -> dict[str, str]:
-        prefix = f"{mode}__"
-        out = {}
-        for col in df_out.columns:
-            if col.startswith(prefix):
-                key = _norm_metric_key(col[len(prefix):])
-                out[key] = col
-        return out
-
-    def _series_from(df: pd.DataFrame, col: str) -> pd.Series:
-        s = df[col]
-        try:
-            if pd.api.types.is_timedelta64_dtype(s):
-                return pd.Series(s.dt.total_seconds(), index=s.index, dtype=float)
-        except Exception:
-            pass
-        try:
-            if pd.api.types.is_object_dtype(s):
-                sample = s.dropna().head(5).tolist()
-                if sample and all(hasattr(v, "total_seconds") for v in sample):
-                    return pd.Series(
-                        [float(v.total_seconds()) if hasattr(v, "total_seconds") else np.nan for v in s],
-                        index=s.index,
-                        dtype=float,
-                    )
-        except Exception:
-            pass
-        return pd.to_numeric(s, errors="coerce")
-
-    def _clip01(s: pd.Series) -> pd.Series:
-        return s.clip(lower=0.0, upper=1.0)
-
-    # Optional OSD timestamp enrichment (per-file metadata, independent of match mode).
-    timestamp_map = load_timestamp_metadata_from_report(timestamp_report_path)
-    if timestamp_map:
-        print(f"[consolidate] loaded timestamp metadata for {len(timestamp_map)} file(s)", flush=True)
+    tape_dates = load_tape_dates(timestamp_report_path)
+    if tape_dates:
+        print(f"[consolidate] loaded timestamp metadata for {len(tape_dates)} file(s)", flush=True)
+    timestamp_map = {path: dates._asdict() for path, dates in tape_dates.items()}
+    add_confidence(df_out, metrics)
+    add_dates(df_out, tape_dates)
+    add_timeline_placement(df_out, metrics)
+    est_overlap = df_out["timeline_overlap_exact_s"]
+    coverage_any_timeline = est_overlap.notna()
+    coverage_contributor = coverage_any_timeline
+    df_out["anchor_full_full_conflict"] = False
+    df_out["timeline_gap_verify_status"] = ""
+    df_out["timeline_gap_verify_notes"] = ""
 
     timestamp_candidates_cache: dict[str, list[dict]] = {}
     vhs_ts = VideoHashStore()
@@ -374,154 +269,6 @@ def consolidate_dedupe_reports(
             out.append((_map_point(s_f), _map_point(e_f)))
         return _merge_intervals(out, gap_tolerance_s=0.0)
 
-    # Confidence scoring:
-    # - per-mode strengths stay in [0,1]
-    # - evidence_score = weighted average over matched modes only (quality of evidence)
-    # - consensus_score = fraction of total mode-weight that matched (cross-technique agreement)
-    # - confidence_score = blend of quality + agreement
-    matched_cols = [f"matched_by_{m}" for m in mode_names]
-    if matched_cols:
-        weights = {m: 1.0 for m in mode_names}
-        total_w = sum(max(0.0, weights[m]) for m in mode_names)
-        if total_w <= 0:
-            total_w = float(len(mode_names))
-            weights = {m: 1.0 for m in mode_names}
-
-        df_out["matched_by_count"] = df_out[matched_cols].sum(axis=1).astype(int)
-
-        strength_cols: dict[str, pd.Series] = {}
-
-        def _ratio_score(series: pd.Series, pivot: float) -> pd.Series:
-            p = max(1e-6, float(pivot))
-            s = pd.to_numeric(series, errors="coerce").fillna(0.0)
-            return _clip01(s / (s + p))
-
-        for mode in mode_names:
-            mcols = _metric_map_for_mode(mode)
-            strength = None
-
-            # Anchors-style metrics.
-            if ("start_match_fraction" in mcols) or ("end_match_fraction" in mcols):
-                start = (_series_from(df_out, mcols.get("start_match_fraction", ""))
-                         if "start_match_fraction" in mcols else pd.Series(np.nan, index=df_out.index))
-                end = (_series_from(df_out, mcols.get("end_match_fraction", ""))
-                       if "end_match_fraction" in mcols else pd.Series(np.nan, index=df_out.index))
-                frac = pd.concat([start, end], axis=1).max(axis=1)
-
-                mad_start = (_series_from(df_out, mcols.get("start_offset_mad_s", ""))
-                             if "start_offset_mad_s" in mcols else pd.Series(np.nan, index=df_out.index))
-                mad_end = (_series_from(df_out, mcols.get("end_offset_mad_s", ""))
-                           if "end_offset_mad_s" in mcols else pd.Series(np.nan, index=df_out.index))
-                mad = pd.concat([mad_start, mad_end], axis=1).min(axis=1)
-
-                mad_score = pd.Series(1.0, index=df_out.index)
-                mad_score = mad_score.where(mad.isna(), 1.0 - (mad / max(1.0, ANCHOR_MAX_MAD_S * 2.0)))
-                frac_score = _clip01(frac.fillna(0.0))
-                strength = _clip01(0.8 * frac_score + 0.2 * _clip01(mad_score.fillna(1.0)))
-
-            # Timeline-style metrics.
-            if ("timeline_votes" in mcols) or ("timeline_overlap_s" in mcols) or ("overlap_strict_s" in mcols):
-                votes = (_series_from(df_out, mcols.get("timeline_votes", ""))
-                         if "timeline_votes" in mcols else pd.Series(np.nan, index=df_out.index))
-                overlap_col = (
-                    mcols.get("timeline_overlap_strict_s")
-                    or mcols.get("overlap_strict_s")
-                    or mcols.get("timeline_overlap_s")
-                )
-                overlap = (_series_from(df_out, overlap_col)
-                           if overlap_col else pd.Series(np.nan, index=df_out.index))
-                votes_score = _ratio_score(votes, max(600.0, TIMELINE_MIN_VOTES * 20.0))
-                overlap_score = _ratio_score(overlap, max(90.0, TIMELINE_MIN_OVERLAP_S * 0.8))
-                tl_strength = _clip01(0.55 * votes_score + 0.45 * overlap_score)
-                strength = tl_strength if strength is None else _clip01(pd.concat([strength, tl_strength], axis=1).max(axis=1))
-
-            # Audio-style metrics.
-            if ("audio_votes" in mcols) or ("audio_overlap_s" in mcols):
-                votes = (_series_from(df_out, mcols.get("audio_votes", ""))
-                         if "audio_votes" in mcols else pd.Series(np.nan, index=df_out.index))
-                overlap = (_series_from(df_out, mcols.get("audio_overlap_s", ""))
-                           if "audio_overlap_s" in mcols else pd.Series(np.nan, index=df_out.index))
-                votes_score = _ratio_score(votes, max(900.0, AUDIO_MIN_VOTES * 120.0))
-                overlap_score = _ratio_score(overlap, max(70.0, AUDIO_MIN_OVERLAP_S * 1.2))
-                au_strength = _clip01(0.55 * votes_score + 0.45 * overlap_score)
-                strength = au_strength if strength is None else _clip01(pd.concat([strength, au_strength], axis=1).max(axis=1))
-
-            # Legacy-style metrics.
-            legacy_key = "legacy_best_aligned_diff_0_64"
-            avg_key = "avg_frame_diff_0_64"
-            legacy_col = mcols.get(legacy_key) or mcols.get(avg_key)
-            if legacy_col:
-                diff = _series_from(df_out, legacy_col)
-                leg_strength = _clip01(1.0 - (diff / 64.0))
-                strength = leg_strength if strength is None else _clip01(pd.concat([strength, leg_strength], axis=1).max(axis=1))
-
-            # Fallback: if matched but no usable metrics, treat as 1.0.
-            if strength is None:
-                strength = df_out[f"matched_by_{mode}"].astype(float)
-            else:
-                strength = strength.where(df_out[f"matched_by_{mode}"], 0.0)
-
-            strength_cols[mode] = strength
-            df_out[f"strength_{mode}"] = strength.round(3)
-
-        weighted_strength = sum(strength_cols[m] * max(0.0, weights[m]) for m in mode_names)
-        weighted_presence = sum(
-            df_out[f"matched_by_{m}"].astype(float) * max(0.0, weights[m]) for m in mode_names
-        )
-        weighted_presence_safe = weighted_presence.replace(0.0, np.nan)
-        evidence_score = (weighted_strength / weighted_presence_safe).fillna(0.0)
-        consensus_score = _clip01(weighted_presence / total_w)
-        confidence_score = _clip01(0.70 * evidence_score + 0.30 * consensus_score)
-
-        df_out["evidence_score"] = (100.0 * evidence_score).round(1)
-        df_out["consensus_score"] = (100.0 * consensus_score).round(1)
-        df_out["confidence_score"] = (100.0 * confidence_score).round(1)
-    else:
-        df_out["matched_by_count"] = 0
-        df_out["evidence_score"] = 0.0
-        df_out["consensus_score"] = 0.0
-        df_out["confidence_score"] = 0.0
-
-    def _map_timestamp_field(path_series: pd.Series, field: str, *, default):
-        if not timestamp_map:
-            return pd.Series([default] * len(path_series), index=path_series.index)
-        return path_series.map(
-            lambda p: timestamp_map.get(normalize_path(p), {}).get(field, default) if isinstance(p, str) else default
-        )
-
-    file_a_series_ts = df_out["file_a"].astype(str)
-    file_b_series_ts = df_out["file_b"].astype(str)
-    df_out["file_a_osd_month_year_start"] = _map_timestamp_field(file_a_series_ts, "start", default="").astype(str)
-    df_out["file_a_osd_month_year_end"] = _map_timestamp_field(file_a_series_ts, "end", default="").astype(str)
-    df_out["file_a_osd_span_months"] = pd.to_numeric(
-        _map_timestamp_field(file_a_series_ts, "span_months", default=0), errors="coerce"
-    ).fillna(0).astype(int)
-    df_out["file_a_osd_hits"] = pd.to_numeric(
-        _map_timestamp_field(file_a_series_ts, "hits", default=0), errors="coerce"
-    ).fillna(0).astype(int)
-    df_out["file_a_osd_status"] = _map_timestamp_field(file_a_series_ts, "status", default="").astype(str)
-    df_out["file_a_osd_out_of_order"] = _map_timestamp_field(file_a_series_ts, "out_of_order", default=False).astype(bool)
-
-    df_out["file_b_osd_month_year_start"] = _map_timestamp_field(file_b_series_ts, "start", default="").astype(str)
-    df_out["file_b_osd_month_year_end"] = _map_timestamp_field(file_b_series_ts, "end", default="").astype(str)
-    df_out["file_b_osd_span_months"] = pd.to_numeric(
-        _map_timestamp_field(file_b_series_ts, "span_months", default=0), errors="coerce"
-    ).fillna(0).astype(int)
-    df_out["file_b_osd_hits"] = pd.to_numeric(
-        _map_timestamp_field(file_b_series_ts, "hits", default=0), errors="coerce"
-    ).fillna(0).astype(int)
-    df_out["file_b_osd_status"] = _map_timestamp_field(file_b_series_ts, "status", default="").astype(str)
-    df_out["file_b_osd_out_of_order"] = _map_timestamp_field(file_b_series_ts, "out_of_order", default=False).astype(bool)
-
-    # Group-level review helpers.
-    df_out["group_candidate_count"] = df_out.groupby("file_b")["file_a"].transform("size").astype(int)
-    df_out["group_best_confidence"] = df_out.groupby("file_b")["confidence_score"].transform("max")
-    df_out["group_second_confidence"] = df_out.groupby("file_b")["confidence_score"].transform(
-        lambda s: float(s.nlargest(2).iloc[-1]) if len(s) >= 2 else np.nan
-    )
-    df_out["group_confidence_gap"] = (
-        df_out["group_best_confidence"] - df_out["group_second_confidence"]
-    ).fillna(df_out["group_best_confidence"])
     # Review flags to prioritize manual checks.
     review_flags = pd.Series([""] * len(df_out), index=df_out.index, dtype=object)
 
@@ -530,12 +277,6 @@ def consolidate_dedupe_reports(
             return
         current = review_flags.loc[mask]
         review_flags.loc[mask] = np.where(current == "", label, current + ";" + label)
-
-    df_out["confidence_tier"] = pd.cut(
-        df_out["confidence_score"],
-        bins=[-1.0, 40.0, 60.0, 80.0, 100.0],
-        labels=["low", "medium", "high", "very_high"],
-    ).astype(str)
 
     # Timeline-based file_b coverage estimate.
     # This estimates how much of each file_b timeline is covered by matched file_a segments,
@@ -577,159 +318,6 @@ def consolidate_dedupe_reports(
                 cur_s, cur_e = s, e
         out.append((cur_s, cur_e))
         return out
-
-    timeline_mode_infos: list[tuple[str, str, str, str | None, str | None]] = []
-    for mode in mode_names:
-        mcols = _metric_map_for_mode(mode)
-        col_off = mcols.get("timeline_offset_s")
-        col_ov = mcols.get("timeline_overlap_s")
-        if not col_off or not col_ov:
-            continue
-        col_dur_a = mcols.get("duration_a__s_")
-        if not col_dur_a:
-            for k, c in mcols.items():
-                if k.startswith("duration_a"):
-                    col_dur_a = c
-                    break
-        col_dur_b = mcols.get("duration_b__s_")
-        if not col_dur_b:
-            for k, c in mcols.items():
-                if k.startswith("duration_b"):
-                    col_dur_b = c
-                    break
-        timeline_mode_infos.append((mode, col_off, col_ov, col_dur_a, col_dur_b))
-
-    # Row-level timeline interval estimate (best available timeline mode per row).
-    est_start = pd.Series(np.nan, index=df_out.index, dtype=float)
-    est_end = pd.Series(np.nan, index=df_out.index, dtype=float)
-    est_overlap = pd.Series(np.nan, index=df_out.index, dtype=float)
-    est_overlap_raw = pd.Series(np.nan, index=df_out.index, dtype=float)
-    est_dur_b = pd.Series(np.nan, index=df_out.index, dtype=float)
-    est_start_a = pd.Series(np.nan, index=df_out.index, dtype=float)
-    est_end_a = pd.Series(np.nan, index=df_out.index, dtype=float)
-    est_dur_a = pd.Series(np.nan, index=df_out.index, dtype=float)
-    est_tl_votes = pd.Series(np.nan, index=df_out.index, dtype=float)
-    est_tl_offset = pd.Series(np.nan, index=df_out.index, dtype=float)
-    est_tl_unique_min = pd.Series(np.nan, index=df_out.index, dtype=float)
-    est_tl_drift = pd.Series(1.0, index=df_out.index, dtype=float)
-    est_tl_mode = pd.Series("", index=df_out.index, dtype=object)
-    est_tl_segments_a_raw = pd.Series("", index=df_out.index, dtype=object)
-    est_tl_segments_b_raw = pd.Series("", index=df_out.index, dtype=object)
-    est_tl_segments_a = pd.Series("", index=df_out.index, dtype=object)
-    est_tl_segments_b = pd.Series("", index=df_out.index, dtype=object)
-    chosen_overlap = pd.Series(-1.0, index=df_out.index, dtype=float)
-    any_timeline_match = pd.Series(False, index=df_out.index, dtype=bool)
-
-    for mode, col_off, col_ov, col_dur_a, col_dur_b in timeline_mode_infos:
-        mode_mask = df_out[f"matched_by_{mode}"].astype(bool)
-        any_timeline_match = any_timeline_match | mode_mask
-        mcols = _metric_map_for_mode(mode)
-        off = _series_from(df_out, col_off)
-        ov = _series_from(df_out, col_ov).clip(lower=0.0)
-        overlap_raw_col = (
-            mcols.get("timeline_overlap_strict_unbridged_s")
-            or mcols.get("overlap_strict_unbridged_s")
-            or mcols.get("timeline_overlap_raw_s")
-            or mcols.get("overlap_raw_s")
-            or col_ov
-        )
-        ov_raw = _series_from(df_out, overlap_raw_col).clip(lower=0.0)
-        # Raw cannot exceed final selected overlap for a row.
-        ov_raw = pd.Series(
-            np.minimum(ov_raw.fillna(0.0), ov.fillna(0.0)),
-            index=df_out.index,
-            dtype=float,
-        )
-        if col_dur_a:
-            dur_a_s = _series_from(df_out, col_dur_a)
-        else:
-            dur_a_s = pd.Series(np.nan, index=df_out.index, dtype=float)
-        if col_dur_b:
-            dur_b_s = _series_from(df_out, col_dur_b)
-        else:
-            dur_b_s = pd.Series(np.nan, index=df_out.index, dtype=float)
-        if "timeline_votes" in mcols:
-            votes_s = _series_from(df_out, mcols["timeline_votes"])
-        else:
-            votes_s = pd.Series(np.nan, index=df_out.index, dtype=float)
-        drift_col = mcols.get("timeline_drift_ratio") or mcols.get("drift_ratio")
-        drift_s = _series_from(df_out, drift_col) if drift_col else pd.Series(1.0, index=df_out.index, dtype=float)
-        seg_a_col = mcols.get("timeline_segments_a_strict") or mcols.get("segments_a_strict")
-        seg_b_col = mcols.get("timeline_segments_b_strict") or mcols.get("segments_b_strict")
-        seg_a_raw_col = mcols.get("timeline_segments_a_raw") or mcols.get("segments_a_raw")
-        seg_b_raw_col = mcols.get("timeline_segments_b_raw") or mcols.get("segments_b_raw")
-        seg_a_s = df_out[seg_a_col].astype(str) if seg_a_col else pd.Series([""] * len(df_out), index=df_out.index, dtype=object)
-        seg_b_s = df_out[seg_b_col].astype(str) if seg_b_col else pd.Series([""] * len(df_out), index=df_out.index, dtype=object)
-        seg_a_raw_s = df_out[seg_a_raw_col].astype(str) if seg_a_raw_col else pd.Series([""] * len(df_out), index=df_out.index, dtype=object)
-        seg_b_raw_s = df_out[seg_b_raw_col].astype(str) if seg_b_raw_col else pd.Series([""] * len(df_out), index=df_out.index, dtype=object)
-        uniq_a = _series_from(df_out, mcols.get("timeline_unique_ratio_a", "")) if "timeline_unique_ratio_a" in mcols else pd.Series(np.nan, index=df_out.index, dtype=float)
-        uniq_b = _series_from(df_out, mcols.get("timeline_unique_ratio_b", "")) if "timeline_unique_ratio_b" in mcols else pd.Series(np.nan, index=df_out.index, dtype=float)
-        uniq_min = pd.concat([uniq_a, uniq_b], axis=1).min(axis=1)
-
-        start_b = off.clip(lower=0.0)
-        end_b = start_b + ov
-        end_b = np.where(dur_b_s.notna(), np.minimum(end_b, dur_b_s), end_b)
-        end_b = pd.Series(end_b, index=df_out.index, dtype=float)
-        start_a = (-off).clip(lower=0.0)
-        end_a = start_a + ov
-        end_a = np.where(dur_a_s.notna(), np.minimum(end_a, dur_a_s), end_a)
-        end_a = pd.Series(end_a, index=df_out.index, dtype=float)
-
-        valid = mode_mask & ov.notna() & (ov > 0.0) & start_b.notna() & end_b.notna() & (end_b > start_b)
-        valid = valid & (dur_b_s.isna() | (start_b < dur_b_s))
-        valid = valid & start_a.notna() & end_a.notna() & (end_a > start_a)
-        valid = valid & (dur_a_s.isna() | (start_a < dur_a_s))
-        better = valid & (ov > chosen_overlap)
-        if bool(better.any()):
-            chosen_overlap.loc[better] = ov.loc[better]
-            est_start.loc[better] = start_b.loc[better]
-            est_end.loc[better] = end_b.loc[better]
-            est_overlap.loc[better] = ov.loc[better]
-            est_overlap_raw.loc[better] = ov_raw.loc[better]
-            est_start_a.loc[better] = start_a.loc[better]
-            est_end_a.loc[better] = end_a.loc[better]
-            est_dur_a.loc[better] = dur_a_s.loc[better]
-            est_dur_b.loc[better] = dur_b_s.loc[better]
-            est_tl_votes.loc[better] = votes_s.loc[better]
-            est_tl_offset.loc[better] = off.loc[better]
-            est_tl_unique_min.loc[better] = uniq_min.loc[better]
-            est_tl_drift.loc[better] = drift_s.loc[better]
-            est_tl_mode.loc[better] = mode
-            est_tl_segments_a.loc[better] = seg_a_s.loc[better]
-            est_tl_segments_b.loc[better] = seg_b_s.loc[better]
-            est_tl_segments_a_raw.loc[better] = seg_a_raw_s.loc[better]
-            est_tl_segments_b_raw.loc[better] = seg_b_raw_s.loc[better]
-
-    df_out["timeline_est_b_start_s"] = est_start.round(1)
-    df_out["timeline_est_b_end_s"] = est_end.round(1)
-    df_out["timeline_est_overlap_s"] = est_overlap.round(1)
-    # Pre-bridge overlap estimate from timeline mode internals.
-    # Falls back to final overlap when raw-specific metric is unavailable.
-    est_overlap_raw = est_overlap_raw.where(est_overlap_raw.notna(), est_overlap)
-    df_out["timeline_est_overlap_raw_s"] = est_overlap_raw.round(1)
-    df_out["timeline_est_a_start_s"] = est_start_a.round(1)
-    df_out["timeline_est_a_end_s"] = est_end_a.round(1)
-    df_out["timeline_est_duration_a_s"] = est_dur_a.round(1)
-    df_out["timeline_est_duration_b_s"] = est_dur_b.round(1)
-    df_out["timeline_tuned_offset_s"] = est_tl_offset.round(1)
-    df_out["timeline_tuned_votes"] = est_tl_votes.round(1)
-    df_out["timeline_tuned_unique_ratio_min"] = est_tl_unique_min.round(3)
-    df_out["timeline_est_drift_ratio"] = est_tl_drift.round(4)
-    df_out["timeline_est_mode"] = est_tl_mode.astype(str)
-    df_out["timeline_est_segments_a_raw"] = est_tl_segments_a_raw.astype(str)
-    df_out["timeline_est_segments_b_raw"] = est_tl_segments_b_raw.astype(str)
-    df_out["timeline_est_segments_a_strict"] = est_tl_segments_a.astype(str)
-    df_out["timeline_est_segments_b_strict"] = est_tl_segments_b.astype(str)
-
-    # Coverage semantics:
-    # - any timeline match with a valid projected interval contributes.
-    # This avoids reporting 0 coverage sections on timeline-matched pairs.
-    coverage_any_timeline = est_start.notna() & est_end.notna() & any_timeline_match
-    coverage_contributor = coverage_any_timeline.copy()
-    df_out["anchor_full_full_conflict"] = False
-    df_out["timeline_gap_verify_status"] = ""
-    df_out["timeline_gap_verify_notes"] = ""
-    df_out["timeline_b_coverage_contributor"] = coverage_contributor
 
     # Coverage denominator should reflect useful video content, not dead head/tail.
     # Reuse cached trim/dead-gap analysis when available, and only estimate missing
