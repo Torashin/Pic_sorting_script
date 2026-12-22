@@ -120,14 +120,6 @@ def infer_mode_from_path(path: str) -> str:
     return "".join(out) or "report"
 
 
-def sanitize_mode_name(mode: str) -> str:
-    mode = (mode or "").strip().lower()
-    out = []
-    for ch in mode:
-        out.append(ch if (ch.isalnum() or ch == "_") else "_")
-    return "".join(out) or "report"
-
-
 def backup_reports(report_paths: list[str], *, label: str = "") -> dict[str, str]:
     """
     Move existing reports into reports/archive/backups with a stable naming scheme so reruns

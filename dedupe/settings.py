@@ -154,7 +154,6 @@ REMUX_PLAN_SHORT_MIN_UNIQUE_SEGMENT_S = 5.0
 # from coverage denominators. Derived from long gaps in cached audio fingerprints.
 TIMELINE_INTERNAL_DEAD_ENABLE = True
 TIMELINE_INTERNAL_DEAD_AUDIO_GAP_MIN_S = 5.0
-TIMELINE_INTERNAL_DEAD_EDGE_GUARD_S = 30.0
 TIMELINE_INTERNAL_DEAD_VISUAL_SAMPLE_COUNT = 3  # start / middle / end sparse frame checks per candidate gap.
 TIMELINE_INTERNAL_DEAD_VISUAL_FRAME_W = 320
 TIMELINE_INTERNAL_DEAD_VISUAL_FRAME_H = 240
@@ -169,18 +168,6 @@ TIMELINE_INTERNAL_DEAD_STRIPED_CORR_HIGH_MIN = 0.55  # one axis keeps noticeable
 TIMELINE_INTERNAL_DEAD_STRIPED_CORR_LOW_MAX = 0.35  # the orthogonal axis remains weakly correlated.
 TIMELINE_INTERNAL_DEAD_STRIPED_ANISOTROPY_MIN = 0.40  # require a strong directional imbalance to avoid live footage.
 TIMELINE_INTERNAL_DEAD_CACHE_VERSION = 2
-# Targeted reconciliation for anchor-full<->full vs timeline-partial conflicts.
-# We do not blindly trust anchors. When timeline placement looks too rigid, we
-# optionally recover extra A-side coverage from cached timeline hashes, without
-# expanding B-side coverage semantics.
-TIMELINE_GAP_VERIFY_ENABLE = True
-TIMELINE_GAP_VERIFY_MIN_GAP_S = 10.0      # only probe substantial uncovered gaps.
-TIMELINE_GAP_VERIFY_PROBES_PER_GAP = 3    # evenly spaced probes per uncovered gap.
-TIMELINE_GAP_VERIFY_SEARCH_RADIUS_S = 4.0 # search near predicted B time to absorb seek/drift jitter.
-TIMELINE_GAP_VERIFY_SEARCH_STEP_S = 1.0   # B-side search step within the local window.
-TIMELINE_GAP_VERIFY_SCORE_MIN = 0.84      # frame-descriptor similarity needed to treat a probe as matched.
-TIMELINE_GAP_VERIFY_MIN_PASS_FRACTION = 0.67  # fraction of probes in a gap that must pass.
-TIMELINE_GAP_VERIFY_MAX_ROWS = 4          # cap slow pair-level verification during consolidation.
 REMUX_BORDERLINE_SEARCH_STEP_S = 1.0
 REMUX_BORDERLINE_REFINE_RADIUS_S = 4.0
 REMUX_BORDERLINE_REFINE_STEP_S = 0.5
@@ -225,7 +212,6 @@ TIMESTAMP_YEAR_MIN = 1980         # clamp parsed years to plausible camcorder ra
 TIMESTAMP_YEAR_MAX = 2035
 TIMESTAMP_MIN_REPEAT_FOR_ROBUST = 3  # prefer month-year values seen at least this many times.
 TIMESTAMP_MONTH_ONLY_INFER_NEARBY_S = 1800.0  # infer year for month-only OCR hits from nearby full-date hits.
-TIMESTAMP_EDGE_SINGLETON_MAX_MONTH_JUMP = 3  # allow a single edge month to extend the range by up to this many months.
 TIMESTAMP_SUMMARY_CLUSTER_MAX_GAP_MONTHS = 2  # split sparse OCR month-years into clusters if separated by larger gaps.
 TIMESTAMP_SUMMARY_MIN_CLUSTER_SHARE = 0.35  # keep a distant month-year cluster only if it has a meaningful share of support.
 TIMESTAMP_SUMMARY_MIN_DISTINCT_MONTHS_FOR_ALT_CLUSTER = 2  # keep distant clusters with multiple corroborating months.

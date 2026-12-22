@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import math
 import os
 import time
 
@@ -16,11 +15,6 @@ from dedupe.hashing import bytes_to_int64, filter_hash_seq
 from dedupe.pair_match import audio_match_offset, resolve_timeline_speed_search
 from dedupe.report_files import format_excel_sheet
 from dedupe.settings import (
-    AUDIO_MAX_BITCOUNT,
-    AUDIO_MIN_BITCOUNT,
-    AUDIO_MIN_FILTERED_FRAMES,
-    AUDIO_MIN_UNIQUE_RATIO,
-    AUDIO_RMS_THRESH_DB,
     TIMELINE_BIN_S,
     TIMELINE_BRUTE_MAX,
     TIMELINE_DURATION_RATIO_MIN,
@@ -50,6 +44,39 @@ from dedupe.settings import (
 )
 from dedupe.text import format_duration_auto
 from dedupe.video_files import collect_video_tasks, normalize_path
+
+
+_BASELINE_GATES = {
+    "timeline_duration_ratio_min": TIMELINE_DURATION_RATIO_MIN,
+    "timeline_strict_min_overlap_s": TIMELINE_STRICT_MIN_OVERLAP_S,
+    "timeline_long_overlap_override_s": TIMELINE_LONG_OVERLAP_OVERRIDE_S,
+    "timeline_peak_ratio_min": TIMELINE_PEAK_RATIO_MIN,
+    "timeline_peak_margin": TIMELINE_PEAK_MARGIN,
+    "timeline_strict_hamming_thresh": TIMELINE_STRICT_HAMMING_THRESH,
+}
+
+
+def _gates(duration_ratio=None, strict_s=None, long_s=None, peak_ratio=None, peak_margin=None, hamming=None) -> dict:
+    values = zip(_BASELINE_GATES, (duration_ratio, strict_s, long_s, peak_ratio, peak_margin, hamming))
+    return {name: value for name, value in values if value is not None}
+
+
+# Each trial lists only what differs from the current settings. The baseline must stay first.
+_COMBOS = {
+    "baseline": {},
+    "dr0.08": _gates(duration_ratio=0.08),
+    "dr0.12": _gates(duration_ratio=0.12),
+    "strict90": _gates(strict_s=90.0),
+    "strict110": _gates(strict_s=110.0),
+    "long180": _gates(long_s=180.0),
+    "long240": _gates(long_s=240.0),
+    "peak1.06": _gates(peak_ratio=1.06, peak_margin=1),
+    "strict_h13": _gates(hamming=13),
+    "recall_a": _gates(0.08, 90.0, 180.0, 1.06, 1),
+    "recall_b": _gates(0.10, 90.0, 200.0, 1.06, 1),
+    "balanced_a": _gates(0.10, 100.0, 180.0, 1.06, 1),
+    "strict_combo": _gates(0.12, 110.0, 240.0, 1.10, 3, 13),
+}
 
 
 def _build_silver_truth_from_consolidated(
@@ -167,84 +194,43 @@ def _build_silver_truth_from_consolidated(
     return positives_by_b, positive_pairs, hard_negative_pairs
 
 
-def _load_cached_entries_for_tuning(
-    directories: list[str],
-    *,
-    mode: str,
-    audio_rms_thresh_db: float | None = AUDIO_RMS_THRESH_DB,
-) -> list[dict]:
+def _load_cached_entries_for_tuning(directories: list[str]) -> list[dict]:
     """
-    Load per-file sequences from unified cache for tuning replay.
+    Load each file's timeline hashes from the cache for tuning replay.
     No report files are touched; cache misses may compute and store entries.
     """
     tasks = collect_video_tasks(directories)
     vhs = VideoHashStore()
     entries: list[dict] = []
     kept = 0
-    empty = 0
     for path, fid in tasks:
         try:
             duration = float(ffprobe_duration_seconds(path))
         except Exception:
             duration = 0.0
 
-        if mode == "audio":
-            cache = vhs.get_audio_fingerprint(path, rms_thresh_db=audio_rms_thresh_db)
-            seq_raw = cache.get("data", [])
-            seq = filter_hash_seq(
-                seq_raw,
-                min_bitcount=AUDIO_MIN_BITCOUNT,
-                max_bitcount=AUDIO_MAX_BITCOUNT,
-                collapse_runs=True,
-            )
-            unique_ratio = (
-                float(len({h for _t, h in seq}) / max(1, len(seq)))
-                if seq else 0.0
-            )
-            if seq and (len(seq) < AUDIO_MIN_FILTERED_FRAMES or unique_ratio < AUDIO_MIN_UNIQUE_RATIO):
-                seq = []
-            hash_set = {h for _t, h in seq}
-        elif mode == "timeline":
-            timeline_bytes, _trim = vhs.get_timeline(path, step_s=TIMELINE_STEP_S)
-            seq_raw = [(t, bytes_to_int64(h)) for t, h in timeline_bytes]
-            seq = filter_hash_seq(
+        timeline_bytes, _trim = vhs.get_timeline(path, step_s=TIMELINE_STEP_S)
+        seq_raw = [(t, bytes_to_int64(h)) for t, h in timeline_bytes]
+        seq, seq_compact = (
+            filter_hash_seq(
                 seq_raw,
                 min_bitcount=TIMELINE_MIN_BITCOUNT,
                 max_bitcount=TIMELINE_MAX_BITCOUNT,
-                collapse_runs=False,
+                collapse_runs=collapse_runs,
             )
-            seq_compact = filter_hash_seq(
-                seq_raw,
-                min_bitcount=TIMELINE_MIN_BITCOUNT,
-                max_bitcount=TIMELINE_MAX_BITCOUNT,
-                collapse_runs=True,
-            )
-            unique_ratio = (
-                float(len({h for _t, h in seq_compact}) / max(1, len(seq_compact)))
-                if seq_compact else 0.0
-            )
-            if seq and (len(seq_compact) < TIMELINE_MIN_FILTERED_FRAMES or unique_ratio < TIMELINE_MIN_UNIQUE_RATIO):
-                seq = []
-            hash_set = {h for _t, h in seq}
-        else:
-            raise ValueError(f"Unsupported tuning mode: {mode}")
-
+            for collapse_runs in (False, True)
+        )
+        unique_ratio = len({h for _t, h in seq_compact}) / max(1, len(seq_compact))
+        if len(seq_compact) < TIMELINE_MIN_FILTERED_FRAMES or unique_ratio < TIMELINE_MIN_UNIQUE_RATIO:
+            seq = []
         if seq:
             kept += 1
-        else:
-            empty += 1
-        entries.append({
-            "path": path,
-            "fid": int(fid),
-            "duration": float(duration),
-            "seq": seq,
-            "hash_set": hash_set,
-        })
+        entries.append({"path": path, "fid": int(fid), "duration": duration, "seq": seq})
 
     vhs.save_if_dirty()
     print(
-        f"[tune] loaded {len(entries)} {mode} entries "
-        f"(usable={kept}, empty_or_low_info={empty})",
+        f"[tune] loaded {len(entries)} timeline entries "
+        f"(usable={kept}, empty_or_low_info={len(entries) - kept})",
         flush=True,
     )
     return entries
@@ -343,136 +329,52 @@ def _evaluate_tuning_combo(
     dataset: list[dict],
     matcher_params: dict,
     duration_ratio_min: float,
-    min_hashset_intersect_ratio: float = 0.0,
-    overlap_targets: dict[tuple[str, str], dict] | None = None,
-    overlap_target_weight: float = 0.0,
 ) -> dict:
     tp = fp = tn = fn = 0
-    accepted = 0
-    target_overlap_score_sum = 0.0
-    target_overlap_score_n = 0
     for rec in dataset:
-        label = int(rec["label"])
-        ratio = float(rec["ratio"])
-        i = int(rec["i"])
-        j = int(rec["j"])
-        if ratio < float(duration_ratio_min):
-            ok = False
-            overlap_s = 0.0
-        elif min_hashset_intersect_ratio > 0.0:
-            hs_i = entries[i].get("hash_set") or set()
-            hs_j = entries[j].get("hash_set") or set()
-            if hs_i and hs_j:
-                small, big = (hs_i, hs_j) if len(hs_i) <= len(hs_j) else (hs_j, hs_i)
-                common = 0
-                for h in small:
-                    if h in big:
-                        common += 1
-                shared_ratio = float(common) / float(max(1, len(small)))
-                if shared_ratio < float(min_hashset_intersect_ratio):
-                    ok = False
-                    overlap_s = 0.0
-                else:
-                    seq_a = entries[i]["seq"]
-                    seq_b = entries[j]["seq"]
-                    ok, _off, _votes, overlap_s = audio_match_offset(seq_a, seq_b, **matcher_params)
-            else:
-                ok = False
-                overlap_s = 0.0
+        ok = False
+        if float(rec["ratio"]) >= float(duration_ratio_min):
+            ok, _off, _votes, _overlap_s = audio_match_offset(
+                entries[rec["i"]]["seq"], entries[rec["j"]]["seq"], **matcher_params
+            )
+        if int(rec["label"]) == 1:
+            tp, fn = (tp + 1, fn) if ok else (tp, fn + 1)
         else:
-            seq_a = entries[i]["seq"]
-            seq_b = entries[j]["seq"]
-            ok, _off, _votes, overlap_s = audio_match_offset(seq_a, seq_b, **matcher_params)
-
-        if ok:
-            accepted += 1
-            if label == 1:
-                tp += 1
-                if overlap_targets:
-                    target = overlap_targets.get(rec["key"])
-                    target_ov = None if target is None else target.get("overlap_s")
-                    if target_ov is not None:
-                        t = float(target_ov)
-                        if t > 0.0:
-                            # 1.0 is perfect overlap agreement with timeline; decays smoothly with log-ratio error.
-                            ratio_ov = max(1e-6, float(overlap_s) / t)
-                            err = abs(math.log(ratio_ov))
-                            agreement = math.exp(-err)
-                            target_overlap_score_sum += float(agreement)
-                            target_overlap_score_n += 1
-            else:
-                fp += 1
-        else:
-            if label == 1:
-                fn += 1
-            else:
-                tn += 1
+            fp, tn = (fp + 1, tn) if ok else (fp, tn + 1)
 
     recall = tp / max(1, tp + fn)
     precision = tp / max(1, tp + fp)
     fpr = fp / max(1, fp + tn)
-    overlap_agreement = target_overlap_score_sum / max(1, target_overlap_score_n)
-    score = (0.68 * recall) + (0.24 * precision) - (0.14 * fpr) + (float(overlap_target_weight) * overlap_agreement)
     return {
         "tp": tp,
         "fp": fp,
         "tn": tn,
         "fn": fn,
-        "accepted": accepted,
+        "accepted": tp + fp,
         "recall": recall,
         "precision": precision,
         "false_positive_rate": fpr,
-        "overlap_agreement": overlap_agreement,
-        "score": score,
+        "score": (0.68 * recall) + (0.24 * precision) - (0.14 * fpr),
     }
 
 
 def _choose_best_tuning_combo(rows: list[dict]) -> dict:
-    if not rows:
-        return {}
-    baseline = next((r for r in rows if str(r.get("combo_id")) == "baseline"), rows[0])
-    baseline_prec = float(baseline.get("precision", 0.0))
-    min_prec = max(0.55, baseline_prec - 0.05)
-    eligible = [r for r in rows if float(r.get("precision", 0.0)) >= min_prec]
-    if not eligible:
-        eligible = rows
-    eligible_sorted = sorted(
-        eligible,
-        key=lambda r: (
-            float(r.get("recall", 0.0)),
-            float(r.get("score", 0.0)),
-            float(r.get("precision", 0.0)),
-        ),
-        reverse=True,
-    )
-    return eligible_sorted[0]
+    baseline_precision = rows[0]["precision"]
+    min_precision = max(0.55, baseline_precision - 0.05)
+    eligible = [r for r in rows if r["precision"] >= min_precision] or rows
+    return max(eligible, key=lambda r: (r["recall"], r["score"], r["precision"]))
 
 
-def _tune_timeline_from_cache(
-    directories: list[str],
-    positives_by_b: dict[str, set[str]],
-    hard_negative_pairs: set[tuple[str, str]],
-) -> tuple[dict, pd.DataFrame]:
-    entries = _load_cached_entries_for_tuning(directories, mode="timeline")
-    dataset = _build_tuning_dataset(
-        entries,
-        positives_by_b,
-        hard_negative_pairs,
-        max_negatives_per_b=5,
-    )
-    if not dataset:
-        print("[tune][timeline] empty tuning dataset; using defaults.", flush=True)
-        return {}, pd.DataFrame()
-
-    speed_min_eff, speed_max_eff, speed_steps_eff = resolve_timeline_speed_search(
-        TIMELINE_ENABLE_SPEED_SWEEP,
+def timeline_match_params(enable_speed_sweep: bool = TIMELINE_ENABLE_SPEED_SWEEP) -> dict:
+    """Current settings as arguments for audio_match_offset on timeline hashes."""
+    speed_ratio_min, speed_ratio_max, speed_steps = resolve_timeline_speed_search(
+        enable_speed_sweep,
         TIMELINE_SPEED_RATIO_MIN,
         TIMELINE_SPEED_RATIO_MAX,
         TIMELINE_SPEED_STEPS,
         fixed_ratio=TIMELINE_SPEED_RATIO_FIXED,
     )
-
-    base_params = {
+    return {
         "total_bits": 64,
         "hamming_thresh": TIMELINE_HAMMING_THRESH,
         "bin_s": TIMELINE_BIN_S,
@@ -486,183 +388,64 @@ def _tune_timeline_from_cache(
         "min_vote_fraction": TIMELINE_MIN_VOTE_FRACTION,
         "peak_ratio_min": TIMELINE_PEAK_RATIO_MIN,
         "peak_margin": TIMELINE_PEAK_MARGIN,
-        "speed_ratio_min": speed_min_eff,
-        "speed_ratio_max": speed_max_eff,
-        "speed_steps": speed_steps_eff,
+        "speed_ratio_min": speed_ratio_min,
+        "speed_ratio_max": speed_ratio_max,
+        "speed_steps": speed_steps,
         "max_candidates_per_frame": TIMELINE_MAX_CANDIDATES_PER_FRAME,
         "long_overlap_override_s": TIMELINE_LONG_OVERLAP_OVERRIDE_S,
         "long_overlap_vote_mult": TIMELINE_LONG_OVERLAP_VOTE_MULT,
         "run_gap_mult": TIMELINE_RUN_GAP_MULT,
     }
 
-    combos: list[dict] = [{
-        "combo_id": "baseline",
-        "timeline_duration_ratio_min": TIMELINE_DURATION_RATIO_MIN,
-        "timeline_strict_min_overlap_s": TIMELINE_STRICT_MIN_OVERLAP_S,
-        "timeline_long_overlap_override_s": TIMELINE_LONG_OVERLAP_OVERRIDE_S,
-        "timeline_peak_ratio_min": TIMELINE_PEAK_RATIO_MIN,
-        "timeline_peak_margin": TIMELINE_PEAK_MARGIN,
-        "timeline_strict_hamming_thresh": TIMELINE_STRICT_HAMMING_THRESH,
-    }]
-    combos.extend([
-        {
-            "combo_id": "dr0.08",
-            "timeline_duration_ratio_min": 0.08,
-            "timeline_strict_min_overlap_s": TIMELINE_STRICT_MIN_OVERLAP_S,
-            "timeline_long_overlap_override_s": TIMELINE_LONG_OVERLAP_OVERRIDE_S,
-            "timeline_peak_ratio_min": TIMELINE_PEAK_RATIO_MIN,
-            "timeline_peak_margin": TIMELINE_PEAK_MARGIN,
-            "timeline_strict_hamming_thresh": TIMELINE_STRICT_HAMMING_THRESH,
-        },
-        {
-            "combo_id": "dr0.12",
-            "timeline_duration_ratio_min": 0.12,
-            "timeline_strict_min_overlap_s": TIMELINE_STRICT_MIN_OVERLAP_S,
-            "timeline_long_overlap_override_s": TIMELINE_LONG_OVERLAP_OVERRIDE_S,
-            "timeline_peak_ratio_min": TIMELINE_PEAK_RATIO_MIN,
-            "timeline_peak_margin": TIMELINE_PEAK_MARGIN,
-            "timeline_strict_hamming_thresh": TIMELINE_STRICT_HAMMING_THRESH,
-        },
-        {
-            "combo_id": "strict90",
-            "timeline_duration_ratio_min": TIMELINE_DURATION_RATIO_MIN,
-            "timeline_strict_min_overlap_s": 90.0,
-            "timeline_long_overlap_override_s": TIMELINE_LONG_OVERLAP_OVERRIDE_S,
-            "timeline_peak_ratio_min": TIMELINE_PEAK_RATIO_MIN,
-            "timeline_peak_margin": TIMELINE_PEAK_MARGIN,
-            "timeline_strict_hamming_thresh": TIMELINE_STRICT_HAMMING_THRESH,
-        },
-        {
-            "combo_id": "strict110",
-            "timeline_duration_ratio_min": TIMELINE_DURATION_RATIO_MIN,
-            "timeline_strict_min_overlap_s": 110.0,
-            "timeline_long_overlap_override_s": TIMELINE_LONG_OVERLAP_OVERRIDE_S,
-            "timeline_peak_ratio_min": TIMELINE_PEAK_RATIO_MIN,
-            "timeline_peak_margin": TIMELINE_PEAK_MARGIN,
-            "timeline_strict_hamming_thresh": TIMELINE_STRICT_HAMMING_THRESH,
-        },
-        {
-            "combo_id": "long180",
-            "timeline_duration_ratio_min": TIMELINE_DURATION_RATIO_MIN,
-            "timeline_strict_min_overlap_s": TIMELINE_STRICT_MIN_OVERLAP_S,
-            "timeline_long_overlap_override_s": 180.0,
-            "timeline_peak_ratio_min": TIMELINE_PEAK_RATIO_MIN,
-            "timeline_peak_margin": TIMELINE_PEAK_MARGIN,
-            "timeline_strict_hamming_thresh": TIMELINE_STRICT_HAMMING_THRESH,
-        },
-        {
-            "combo_id": "long240",
-            "timeline_duration_ratio_min": TIMELINE_DURATION_RATIO_MIN,
-            "timeline_strict_min_overlap_s": TIMELINE_STRICT_MIN_OVERLAP_S,
-            "timeline_long_overlap_override_s": 240.0,
-            "timeline_peak_ratio_min": TIMELINE_PEAK_RATIO_MIN,
-            "timeline_peak_margin": TIMELINE_PEAK_MARGIN,
-            "timeline_strict_hamming_thresh": TIMELINE_STRICT_HAMMING_THRESH,
-        },
-        {
-            "combo_id": "peak1.06",
-            "timeline_duration_ratio_min": TIMELINE_DURATION_RATIO_MIN,
-            "timeline_strict_min_overlap_s": TIMELINE_STRICT_MIN_OVERLAP_S,
-            "timeline_long_overlap_override_s": TIMELINE_LONG_OVERLAP_OVERRIDE_S,
-            "timeline_peak_ratio_min": 1.06,
-            "timeline_peak_margin": 1,
-            "timeline_strict_hamming_thresh": TIMELINE_STRICT_HAMMING_THRESH,
-        },
-        {
-            "combo_id": "strict_h13",
-            "timeline_duration_ratio_min": TIMELINE_DURATION_RATIO_MIN,
-            "timeline_strict_min_overlap_s": TIMELINE_STRICT_MIN_OVERLAP_S,
-            "timeline_long_overlap_override_s": TIMELINE_LONG_OVERLAP_OVERRIDE_S,
-            "timeline_peak_ratio_min": TIMELINE_PEAK_RATIO_MIN,
-            "timeline_peak_margin": TIMELINE_PEAK_MARGIN,
-            "timeline_strict_hamming_thresh": 13,
-        },
-        {
-            "combo_id": "recall_a",
-            "timeline_duration_ratio_min": 0.08,
-            "timeline_strict_min_overlap_s": 90.0,
-            "timeline_long_overlap_override_s": 180.0,
-            "timeline_peak_ratio_min": 1.06,
-            "timeline_peak_margin": 1,
-            "timeline_strict_hamming_thresh": TIMELINE_STRICT_HAMMING_THRESH,
-        },
-        {
-            "combo_id": "recall_b",
-            "timeline_duration_ratio_min": 0.10,
-            "timeline_strict_min_overlap_s": 90.0,
-            "timeline_long_overlap_override_s": 200.0,
-            "timeline_peak_ratio_min": 1.06,
-            "timeline_peak_margin": 1,
-            "timeline_strict_hamming_thresh": TIMELINE_STRICT_HAMMING_THRESH,
-        },
-        {
-            "combo_id": "balanced_a",
-            "timeline_duration_ratio_min": 0.10,
-            "timeline_strict_min_overlap_s": 100.0,
-            "timeline_long_overlap_override_s": 180.0,
-            "timeline_peak_ratio_min": 1.06,
-            "timeline_peak_margin": 1,
-            "timeline_strict_hamming_thresh": TIMELINE_STRICT_HAMMING_THRESH,
-        },
-        {
-            "combo_id": "strict_combo",
-            "timeline_duration_ratio_min": 0.12,
-            "timeline_strict_min_overlap_s": 110.0,
-            "timeline_long_overlap_override_s": 240.0,
-            "timeline_peak_ratio_min": 1.10,
-            "timeline_peak_margin": 3,
-            "timeline_strict_hamming_thresh": 13,
-        },
-    ])
+
+def _tune_timeline_from_cache(
+    directories: list[str],
+    positives_by_b: dict[str, set[str]],
+    hard_negative_pairs: set[tuple[str, str]],
+) -> tuple[dict, pd.DataFrame]:
+    entries = _load_cached_entries_for_tuning(directories)
+    dataset = _build_tuning_dataset(
+        entries,
+        positives_by_b,
+        hard_negative_pairs,
+        max_negatives_per_b=5,
+    )
+    if not dataset:
+        print("[tune][timeline] empty tuning dataset; using defaults.", flush=True)
+        return {}, pd.DataFrame()
 
     rows: list[dict] = []
-    print(f"[tune][timeline] evaluating {len(combos)} combo(s)...", flush=True)
+    print(f"[tune][timeline] evaluating {len(_COMBOS)} combo(s)...", flush=True)
     t0 = time.time()
-    for n, combo in enumerate(combos, 1):
-        matcher_params = dict(base_params)
-        matcher_params["strict_min_overlap_s"] = combo["timeline_strict_min_overlap_s"]
-        matcher_params["long_overlap_override_s"] = combo["timeline_long_overlap_override_s"]
-        matcher_params["peak_ratio_min"] = combo["timeline_peak_ratio_min"]
-        matcher_params["peak_margin"] = combo["timeline_peak_margin"]
-        matcher_params["strict_hamming_thresh"] = combo["timeline_strict_hamming_thresh"]
-
+    for n, (combo_id, changes) in enumerate(_COMBOS.items(), 1):
+        gates = {**_BASELINE_GATES, **changes}
+        matcher_params = timeline_match_params()
+        for name, value in gates.items():
+            if name != "timeline_duration_ratio_min":
+                matcher_params[name.removeprefix("timeline_")] = value
         metrics = _evaluate_tuning_combo(
             entries=entries,
             dataset=dataset,
             matcher_params=matcher_params,
-            duration_ratio_min=combo["timeline_duration_ratio_min"],
+            duration_ratio_min=gates["timeline_duration_ratio_min"],
         )
-        row = dict(combo)
-        row.update(metrics)
-        rows.append(row)
-        if (n == len(combos)) or (n % max(1, len(combos) // 5) == 0):
-            elapsed = time.time() - t0
+        rows.append({"combo_id": combo_id, **gates, **metrics})
+        if n == len(_COMBOS) or n % max(1, len(_COMBOS) // 5) == 0:
             print(
-                f"[tune][timeline] {n}/{len(combos)} combos - {format_duration_auto(elapsed)} elapsed",
+                f"[tune][timeline] {n}/{len(_COMBOS)} combos - {format_duration_auto(time.time() - t0)} elapsed",
                 flush=True,
             )
 
     best = _choose_best_tuning_combo(rows)
-    if not best:
-        return {}, pd.DataFrame(rows)
-
-    tuned_kwargs = {
-        "timeline_duration_ratio_min": float(best["timeline_duration_ratio_min"]),
-        "timeline_strict_min_overlap_s": float(best["timeline_strict_min_overlap_s"]),
-        "timeline_long_overlap_override_s": float(best["timeline_long_overlap_override_s"]),
-        "timeline_peak_ratio_min": float(best["timeline_peak_ratio_min"]),
-        "timeline_peak_margin": int(best["timeline_peak_margin"]),
-        "timeline_strict_hamming_thresh": int(best["timeline_strict_hamming_thresh"]),
-    }
     print(
         "[tune][timeline] selected "
-        f"{best.get('combo_id')} "
-        f"(recall={float(best.get('recall', 0.0)):.3f}, "
-        f"precision={float(best.get('precision', 0.0)):.3f}, "
-        f"fpr={float(best.get('false_positive_rate', 0.0)):.3f})",
+        f"{best['combo_id']} "
+        f"(recall={best['recall']:.3f}, "
+        f"precision={best['precision']:.3f}, "
+        f"fpr={best['false_positive_rate']:.3f})",
         flush=True,
     )
-    return tuned_kwargs, pd.DataFrame(rows)
+    return {name: best[name] for name in _BASELINE_GATES}, pd.DataFrame(rows)
 
 
 def auto_tune_timeline_from_reports(
@@ -671,30 +454,24 @@ def auto_tune_timeline_from_reports(
     truth_report_path: str,
     tuning_report_path: str,
     expected_parts_per_b: int = 2,
-    enable_timeline: bool = True,
 ) -> dict:
     """
     Replay cached timeline fingerprints against a silver-truth set to pick better
     timeline gates. Writes a tuning workbook and returns kwargs for
     `find_video_duplicates`.
     """
-    timeline_kwargs: dict = {}
-    timeline_table = pd.DataFrame()
-    summary_df = pd.DataFrame()
-
     positives_by_b, _positive_pairs, hard_negative_pairs = _build_silver_truth_from_consolidated(
         truth_report_path,
         expected_parts_per_b=expected_parts_per_b,
     )
     if not positives_by_b:
         print("[tune] no silver truth available; using default mode parameters.", flush=True)
-        return {"timeline": {}}
-    if enable_timeline:
-        timeline_kwargs, timeline_table = _tune_timeline_from_cache(
-            directories,
-            positives_by_b,
-            hard_negative_pairs,
-        )
+        return {}
+    timeline_kwargs, timeline_table = _tune_timeline_from_cache(
+        directories,
+        positives_by_b,
+        hard_negative_pairs,
+    )
     summary_df = pd.DataFrame([{
         "truth_report": truth_report_path,
         "positive_file_b_groups": len(positives_by_b),
@@ -706,15 +483,10 @@ def auto_tune_timeline_from_reports(
     try:
         os.makedirs(os.path.dirname(tuning_report_path) or ".", exist_ok=True)
         with ExcelWriter(tuning_report_path, engine="openpyxl") as writer:
-            chosen_rows = []
-            if timeline_kwargs:
-                chosen_rows.append({"mode": "timeline", **timeline_kwargs})
-            chosen_df = pd.DataFrame(chosen_rows if chosen_rows else [{"mode": "timeline"}])
+            chosen_df = pd.DataFrame([{"mode": "timeline", **timeline_kwargs}])
             chosen_df.to_excel(writer, index=False, sheet_name="Chosen")
             format_excel_sheet(chosen_df, writer.sheets["Chosen"])
 
-            if summary_df.empty:
-                summary_df = pd.DataFrame([{"truth_report": truth_report_path}])
             summary_df.to_excel(writer, index=False, sheet_name="TruthSummary")
             format_excel_sheet(summary_df, writer.sheets["TruthSummary"])
 
@@ -729,4 +501,4 @@ def auto_tune_timeline_from_reports(
     except Exception as e:
         print(f"[tune] failed writing tuning report: {e}", flush=True)
 
-    return {"timeline": timeline_kwargs}
+    return timeline_kwargs

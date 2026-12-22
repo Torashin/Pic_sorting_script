@@ -42,7 +42,6 @@ from dedupe.report_files import (
     infer_mode_from_path,
     open_excel_file,
     resolve_report_path,
-    sanitize_mode_name,
 )
 from dedupe.self_repeat import detect_edge_repeat_segments_by_similarity
 from dedupe.settings import (
@@ -127,27 +126,21 @@ from run_settings import load_run_settings
 def consolidate_dedupe_reports(
     report_paths: list[str] | None = None,
     *,
-    report_dfs: list[tuple[str, pd.DataFrame]] | None = None,
     folder_a: str | None = None,
     folder_b: str | None = None,
     output_path: str | None = None,
     state_source_path: str | None = None,
     timestamp_report_path: str | None = None,
-    metrics_whitelist: dict[str, list[str]] | None = None,
-    mode_weights: dict[str, float] | None = None,
 ) -> pd.DataFrame:
     """
     Consolidate multiple dedupe reports into one file with per-mode flags.
 
     - report_paths: list of Excel report paths. If None, uses canonical report names
       (anchors/legacy/audio/timeline) when present.
-    - report_dfs: optional list of (mode_name, DataFrame) to consolidate without reading Excel.
     - folder_a/folder_b: optional folder paths used to canonicalize A/B ordering
       and to generate unmatched lists.
     - timestamp_report_path: optional per-file OSD timestamp report path
       (from scan_video_timestamps). If present, adds date-range columns for file_a/file_b.
-    - metrics_whitelist: optional {mode: [col, ...]} to keep only selected metrics.
-    - mode_weights: optional {mode: weight} for confidence scoring (default 1.0 each).
 
     Output Excel has sheets:
     - Rename_Queue (primary workflow; grouped file rows with separators)
@@ -166,7 +159,6 @@ def consolidate_dedupe_reports(
     # Track mode names and merged rows keyed by canonicalized paths.
     mode_names: list[str] = []
     rows_by_key: dict[tuple[str, str], dict] = {}
-    display_by_key: dict[tuple[str, str], tuple[str, str]] = {}
 
     def _unique_mode_name(base: str) -> str:
         mode = base
@@ -199,19 +191,12 @@ def consolidate_dedupe_reports(
 
             if key not in rows_by_key:
                 rows_by_key[key] = {"file_a": a, "file_b": b}
-                display_by_key[key] = (a, b)
 
             rows_by_key[key][f"matched_by_{mode}"] = True
 
             # Carry over metrics (mode-prefixed) when present.
-            if metrics_whitelist is not None:
-                allowed = set(metrics_whitelist.get(mode, []))
-            else:
-                allowed = None
             for col in df.columns:
                 if col in (col_a, col_b):
-                    continue
-                if allowed is not None and col not in allowed:
                     continue
                 val = row.get(col)
                 if pd.isna(val):
@@ -221,12 +206,6 @@ def consolidate_dedupe_reports(
                     rows_by_key[key][out_col] = val
 
     any_sources = False
-
-    if report_dfs:
-        for mode_label, df in report_dfs:
-            mode = _unique_mode_name(sanitize_mode_name(mode_label))
-            _ingest_df(mode, df, mode_label)
-            any_sources = True
 
     if report_paths is None:
         report_paths = [
@@ -403,13 +382,6 @@ def consolidate_dedupe_reports(
     matched_cols = [f"matched_by_{m}" for m in mode_names]
     if matched_cols:
         weights = {m: 1.0 for m in mode_names}
-        if mode_weights:
-            for m, w in mode_weights.items():
-                if m in weights:
-                    try:
-                        weights[m] = float(w)
-                    except Exception:
-                        pass
         total_w = sum(max(0.0, weights[m]) for m in mode_names)
         if total_w <= 0:
             total_w = float(len(mode_names))
@@ -509,30 +481,6 @@ def consolidate_dedupe_reports(
         df_out["evidence_score"] = 0.0
         df_out["consensus_score"] = 0.0
         df_out["confidence_score"] = 0.0
-
-    # Anchor full<->full support is useful, but not sufficient on its own:
-    # start/end can still match while the middle differs. Use it only to decide
-    # which timeline-partial rows deserve targeted A-side content recovery.
-    anchor_full_full_pre = pd.Series(False, index=df_out.index, dtype=bool)
-    for mode in mode_names:
-        rel_col = _metric_map_for_mode(mode).get("relation_dir")
-        if not rel_col:
-            continue
-        rel = (
-            df_out[rel_col]
-            .fillna("")
-            .astype(str)
-            .str.replace(" ", "", regex=False)
-            .str.replace("↔", "<->", regex=False)
-            .str.replace("â†”", "<->", regex=False)
-            .str.lower()
-        )
-        matched = df_out[f"matched_by_{mode}"].astype(bool)
-        strength = pd.to_numeric(
-            df_out.get(f"strength_{mode}", pd.Series(0.0, index=df_out.index)),
-            errors="coerce",
-        ).fillna(0.0)
-        anchor_full_full_pre = anchor_full_full_pre | (matched & rel.eq("full<->full") & (strength >= 0.90))
 
     def _map_timestamp_field(path_series: pd.Series, field: str, *, default):
         if not timestamp_map:
@@ -906,8 +854,6 @@ def consolidate_dedupe_reports(
             timeline_internal_dead_regions_map,
         )
 
-    gap_verify_cache: dict[int, dict] = {}
-    a_candidate_count_pre = df_out.groupby("file_a")["file_b"].transform("size").astype(int)
     vhs_gap = VideoHashStore()
     seq_cache_gap: dict[str, list[tuple[float, int]]] = {}
     self_repeat_cache_hits = 0
@@ -936,13 +882,10 @@ def consolidate_dedupe_reports(
     coverage_a_sections_raw_map: dict[str, int] = {}
     coverage_a_sections_est_map: dict[str, int] = {}
     coverage_a_unmatched_desc_map: dict[str, str] = {}
-    coverage_a_uncertain_desc_map: dict[str, str] = {}
     coverage_a_unique_s_map: dict[str, float] = {}
     coverage_a_unique_duration_map: dict[str, float] = {}
     coverage_a_unique_sections_est_map: dict[str, int] = {}
     coverage_a_unique_uncertain_desc_map: dict[str, str] = {}
-    coverage_a_unique_unmatched_segments_map: dict[str, list[tuple[float, float]]] = {}
-    coverage_a_unique_uncertain_segments_map: dict[str, list[tuple[float, float]]] = {}
     coverage_a_unique_unmatched_segments_abs_map: dict[str, list[tuple[float, float]]] = {}
     coverage_a_unique_uncertain_segments_abs_map: dict[str, list[tuple[float, float]]] = {}
     coverage_a_self_repeat_s_map: dict[str, float] = {}
@@ -1228,13 +1171,6 @@ def consolidate_dedupe_reports(
                     e = float(e)
                     if e > s:
                         intervals_est.append((s, e))
-            verify_result = gap_verify_cache.get(int(_idx))
-            if verify_result:
-                intervals_est.extend([
-                    (float(x0), float(x1))
-                    for x0, x1 in verify_result.get("verified_gap_intervals_a", [])
-                    if float(x1) > float(x0)
-                ])
 
         intervals_raw = []
         for _idx, row in g_cov.iterrows():
@@ -1317,7 +1253,6 @@ def consolidate_dedupe_reports(
         coverage_a_sections_raw_map[file_a] = int(len(merged_raw))
         coverage_a_sections_est_map[file_a] = int(len(merged_est))
         coverage_a_unmatched_desc_map[file_a] = _describe_unmatched_regions(merged_est, dur_s)
-        coverage_a_uncertain_desc_map[file_a] = _describe_uncertain_regions(uncertain_a, dur_s)
         unmatched_est_abs = interval_complement(
             intervals_est_abs,
             start_s=_play_start_a,
@@ -1509,8 +1444,6 @@ def consolidate_dedupe_reports(
         coverage_a_unique_duration_map[file_a] = float(unique_dur_s)
         coverage_a_unique_sections_est_map[file_a] = int(len(_merge_intervals(unique_cov_segments, gap_tolerance_s=0.0)))
         coverage_a_unique_uncertain_desc_map[file_a] = _describe_uncertain_regions(unique_uncertain_segments, unique_dur_s)
-        coverage_a_unique_unmatched_segments_map[file_a] = list(unique_unmatched_segments)
-        coverage_a_unique_uncertain_segments_map[file_a] = list(unique_uncertain_segments)
         coverage_a_unique_unmatched_segments_abs_map[file_a] = list(unique_unmatched_segments_abs)
         coverage_a_unique_uncertain_segments_abs_map[file_a] = list(unique_uncertain_segments_abs)
         coverage_a_self_repeat_s_map[file_a] = float(redundant_s)
@@ -1735,10 +1668,8 @@ def consolidate_dedupe_reports(
             detail = f"{detail}; {unmatched_desc}"
         return f"{base}; {detail}"
 
-    a_cov_num = pd.to_numeric(df_out["timeline_a_coverage_est_pct"], errors="coerce").fillna(0.0)
     a_unique_cov_num = pd.to_numeric(df_out["timeline_a_unique_covered_est_pct"], errors="coerce").fillna(0.0)
     b_cov_num = pd.to_numeric(df_out["timeline_b_coverage_est_pct"], errors="coerce").fillna(0.0)
-    a_sec_num = pd.to_numeric(df_out["timeline_a_coverage_sections_est"], errors="coerce").fillna(0).astype(int)
     a_unique_sec_num = pd.to_numeric(df_out["timeline_a_unique_coverage_sections_est"], errors="coerce").fillna(0).astype(int)
     b_sec_num = pd.to_numeric(df_out["timeline_b_coverage_sections_est"], errors="coerce").fillna(0).astype(int)
     a_cnt_num = df_out.groupby("file_a")["file_b"].transform("size").astype(int)
@@ -1792,19 +1723,6 @@ def consolidate_dedupe_reports(
     pair_summaries: list[str] = []
     for idx in df_out.index:
         parts: list[str] = []
-        if bool(df_out.at[idx, "anchor_full_full_conflict"]):
-            verify_status = str(df_out.at[idx, "timeline_gap_verify_status"] or "")
-            verify_notes = str(df_out.at[idx, "timeline_gap_verify_notes"] or "")
-            if verify_status == "verified":
-                parts.append("anchors full<->full conflict resolved by A-side recovery")
-            elif verify_status == "partial":
-                parts.append("anchors full<->full conflict partially resolved by A-side recovery")
-            elif verify_status:
-                parts.append(f"anchors full<->full conflict remains ({verify_status})")
-            else:
-                parts.append("anchors full<->full conflict remains")
-            if verify_notes:
-                parts.append(verify_notes)
         if bool(df_out.at[idx, "timeline_b_overlap_multimatch"]):
             b_s = pd.to_numeric(df_out.at[idx, "timeline_b_overlap_clash_s"], errors="coerce")
             b_p = pd.to_numeric(df_out.at[idx, "timeline_b_overlap_clash_pct"], errors="coerce")
@@ -1860,16 +1778,10 @@ def consolidate_dedupe_reports(
     )
     review_low_conf = conf_num < REVIEW_LOW_CONFIDENCE_MIN
     review_a_coverage_gap = a_cov_pct_num < SAFE_A_COVERAGE_MIN_PCT
-    verify_status_s = df_out["timeline_gap_verify_status"].fillna("").astype(str)
-    review_anchor_timeline_conflict = (
-        df_out["anchor_full_full_conflict"].fillna(False).astype(bool)
-        & verify_status_s.isin(["failed", "partial", "open_failed", "missing_file"])
-    )
 
     _add_review_flag(review_has_clash, "overlap_multimatch")
     _add_review_flag(review_a_coverage_gap, "a_unique_coverage_lt_95pct")
     _add_review_flag(review_low_conf, "low_confidence")
-    _add_review_flag(review_anchor_timeline_conflict, "anchor_timeline_conflict")
     df_out["review_flags"] = review_flags
     df_out["needs_review"] = (df_out["review_flags"] != "")
     df_out["review_priority"] = np.where(
@@ -2143,7 +2055,6 @@ def consolidate_dedupe_reports(
     ts_end_norm = {k: str(v.get("end", "") or "") for k, v in timestamp_map.items()}
     ts_span_norm = {k: int(v.get("span_months", 0) or 0) for k, v in timestamp_map.items()}
     ts_hits_norm = {k: int(v.get("hits", 0) or 0) for k, v in timestamp_map.items()}
-    ts_out_order_norm = {k: bool(v.get("out_of_order", False)) for k, v in timestamp_map.items()}
     coverage_b_s_norm = {normalize_path(k): float(v) for k, v in coverage_b_s_map.items()}
     duration_b_norm = {normalize_path(k): float(v) for k, v in duration_b_map.items()}
     coverage_b_sections_est_norm = {normalize_path(k): int(v) for k, v in coverage_b_sections_est_map.items()}
@@ -2321,7 +2232,6 @@ def consolidate_dedupe_reports(
                 "workflow_status": safe_text_cell(state.get("workflow_status", "")),
                 "execution_status": safe_text_cell(state.get("execution_status", "")),
                 "proposed_new_name": safe_text_cell(state.get("proposed_new_name", "")),
-                "decision": safe_text_cell(state.get("decision", "")),
                 "notes": safe_text_cell(state.get("notes", "")),
                 "_group_order": int(g_idx),
                 "_member_order": int(m_idx),
@@ -3078,22 +2988,14 @@ def run_dedupe_pipeline(
             truth_report = truth_seed_report
 
     tuned = {"timeline": {}}
-    want_any_tune = bool(auto_tune_timeline)
-    if want_any_tune and truth_report and os.path.exists(truth_report):
-        tuned = auto_tune_timeline_from_reports(
+    if auto_tune_timeline and truth_report and os.path.exists(truth_report):
+        tuned["timeline"] = auto_tune_timeline_from_reports(
             directories=directories,
             truth_report_path=truth_report,
             tuning_report_path=tuning_report,
             expected_parts_per_b=expected_parts_per_b,
-            enable_timeline=auto_tune_timeline,
         )
-        tuned["timeline"] = tuned.get("timeline", {}) if auto_tune_timeline else {}
-
-        print(
-            f"[tune] enabled modes: timeline={'yes' if auto_tune_timeline else 'no'}",
-            flush=True,
-        )
-    elif want_any_tune:
+    elif auto_tune_timeline:
         print("[tune] no truth report available; running with defaults for untuned mode(s).", flush=True)
     else:
         print("[tune] auto-tuning disabled; using defaults.", flush=True)
