@@ -4272,26 +4272,22 @@ class VideoHashStore:
     #  Legacy getters (avg + sparse seq) 
     def get(self, filepath: str) -> Tuple[str, List[Tuple[str, float]]]:
         """Fetch or compute legacy data for one file. Returns (avg_hex, sparse_seq[(hex, t), ])."""
-        global PROCESSED_VIDEOS, TOTAL_VIDEOS
         mtime = os.path.getmtime(filepath)
         entry = self._data.get(filepath)
 
         if not entry or entry.get("mtime") != mtime or "avg" not in entry or "seq" not in entry:
             seq_pairs = _sample_hashes_with_times(filepath)
             avg_hex   = _average_hex(seq_pairs)
-            self._data[filepath] = {"mtime": mtime, "avg": avg_hex, "seq": seq_pairs}
+            # Update in place: the same entry also holds the audio, timeline and OCR results.
+            self._data.setdefault(filepath, {}).update(mtime=mtime, avg=avg_hex, seq=seq_pairs)
             self._dirty = True
             self._new_count += 1
             print(f"[HashStore] NEW {Path(filepath).name} ({len(seq_pairs)} samples)", flush=True)
             if self._new_count >= SAVE_EVERY:
                 self.save_if_dirty()
                 self._new_count = 0
-                pct = (PROCESSED_VIDEOS / TOTAL_VIDEOS * 100) if TOTAL_VIDEOS else 0
-                print(f"[find_video_duplicates] Saved {PROCESSED_VIDEOS}/{TOTAL_VIDEOS} videos to JSON ({pct:.1f}%)")
-            PROCESSED_VIDEOS += 1
             return avg_hex, seq_pairs
 
-        PROCESSED_VIDEOS += 1
         print(f"[HashStore] CACHE {Path(filepath).name}", flush=True)
         return entry["avg"], entry["seq"]
 
@@ -5441,8 +5437,6 @@ def find_video_duplicates(
         all_tasks += [(p, fid) for p in video_paths]
         grand_total += len(video_paths)
 
-    global TOTAL_VIDEOS
-    TOTAL_VIDEOS = grand_total
     if grand_total == 0:
         print("No readable videos found.", flush=True)
         return pd.DataFrame()
@@ -5531,7 +5525,7 @@ def find_video_duplicates(
             audio_data_raw = audio["data"]
             if not audio_data_raw:
                 no_audio_files.append(path)
-                audio_data = _filter_hash_seq(
+            audio_data = _filter_hash_seq(
                 audio_data_raw,
                 min_bitcount=audio_min_bitcount,
                 max_bitcount=audio_max_bitcount,
@@ -6454,7 +6448,7 @@ def find_video_duplicates(
 
         mat = np.stack(avg_vecs).astype("float32")
         index = faiss.IndexFlatL2(mat.shape[1])
-        if use_gpu:
+        if use_gpu and hasattr(faiss, "StandardGpuResources"):  # absent from faiss-cpu
             res = faiss.StandardGpuResources()
             index = faiss.index_cpu_to_gpu(res, 0, index)
         index.add(mat)
