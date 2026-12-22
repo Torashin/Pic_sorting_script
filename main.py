@@ -35,6 +35,7 @@ class PicSortingScriptGUI:
         self.files_processed = 0
         self.files_processed_lock = threading.Lock()
         self.failed_items = []
+        self.notice = None  # Shown in the status bar instead of the progress
         self.is_running = False  # Flag to track if process is running
         self.stop_event = threading.Event()  # Event to signal stop
         self.finish_event = threading.Event()  # Event to signal finish
@@ -95,6 +96,8 @@ class PicSortingScriptGUI:
     def update_status(self, status_msg=None):
         if status_msg:
             self.status = status_msg
+        elif self.notice:
+            self.status = self.notice
         elif self.total_files > 0:
             self.status = f'Processed {self.files_processed} of {self.total_files} files ({self.percent_processed:.1f}% complete)'
         else:
@@ -120,6 +123,7 @@ class PicSortingScriptGUI:
         self.total_files = 0  # Set the total number of files (replace with actual count)
         self.files_processed = 0
         self.failed_items = []
+        self.notice = None
         self.update_status()
 
         # Set flags
@@ -150,6 +154,18 @@ class PicSortingScriptGUI:
         self.window['-stop-'].update(visible=False)
 
 
+    def finish_run(self):
+        self.is_running = False
+        self.finish_event.clear()
+        # Update button states
+        self.window['-go-'].update(visible=True)
+        self.window['-stop-'].update(visible=False)
+        if self.failed_items:
+            self.notice = f'Finished with {len(self.failed_items)} failures'
+            sg.popup_scrolled('\n'.join(f'{path}: {error}' for path, error in self.failed_items),
+                              title=self.notice, non_blocking=True)
+
+
     def run(self):
         while True:
             self.update_status()
@@ -163,11 +179,7 @@ class PicSortingScriptGUI:
                 if self.is_running:
                     self.stop_process()
             elif self.finish_event.is_set():
-                self.is_running = False
-                self.finish_event.clear()  # Clear the finish event
-                # Update button states
-                self.window['-go-'].update(visible=True)
-                self.window['-stop-'].update(visible=False)
+                self.finish_run()
 
         self.window.close()
 

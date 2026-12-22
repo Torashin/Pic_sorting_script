@@ -26,9 +26,9 @@ from photos.duplicates import are_duplicates
 from photos.metadata import edit_metadata, get_media_type, set_creation_date
 
 
-def get_list_of_files(directory, folder_depth=None):
+def get_list_of_files(directory, folder_depth=None, onerror=None):
     all_files = []
-    for root, dirs, files in os.walk(directory):
+    for root, dirs, files in os.walk(directory, onerror=onerror):
         depth = root[len(directory) + len(os.path.sep):].count(os.path.sep)
         if folder_depth is None or depth <= folder_depth:
             for file in files:

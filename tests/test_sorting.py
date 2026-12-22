@@ -2,6 +2,7 @@
 
 import os
 import unittest
+from unittest import mock
 
 from photo_helpers import TempFolderTest, make_photo, names
 from photos.sorting import SortOptions, bulkprocess
@@ -21,6 +22,11 @@ class RunTest(TempFolderTest):
         (self.source / "Trip" / "notes.txt").write_text("b")
         bulkprocess(str(self.source), str(self.dest))
         self.assertEqual(names(self.dest), ["Unsupported/Trip/notes.txt", "Unsupported/notes.txt"])
+
+    def test_unreadable_folders_are_reported(self):
+        gui = mock.MagicMock(stop_event=None)
+        bulkprocess(str(self.root / "missing"), str(self.dest), gui_obj=gui)
+        self.assertEqual(len(gui.failed_items), 1)
 
 
 if __name__ == "__main__":

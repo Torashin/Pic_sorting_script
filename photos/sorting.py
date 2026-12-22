@@ -126,11 +126,12 @@ def bulkprocess(source_dir, dest, options=SortOptions(), gui_obj=None):
     filemanager = FileManager()
     failed_items = []
     failed_lock = threading.Lock()
-    listoffiles = get_list_of_files(source_dir)
+    listoffiles = get_list_of_files(
+        source_dir, onerror=lambda e: failed_items.append((e.filename, str(e))))
     if gui_obj:
         gui_obj.total_files = len(listoffiles)
-        # reset failure tracking for this run
-        gui_obj.failed_items = []
+        # Shared before the run ends, so it is complete when finish_event is seen.
+        gui_obj.failed_items = failed_items
 
     def safe_process(abs_path):
         try:
@@ -176,9 +177,9 @@ def bulkprocess(source_dir, dest, options=SortOptions(), gui_obj=None):
     else:
         print('\nFinished in ' + str(totaltime) + ' seconds')
 
+    if failed_items:
+        print(f"\nCompleted with {len(failed_items)} failures:")
+        for path, error in failed_items:
+            print(f"  {path}: {error}")
     if gui_obj and gui_obj.finish_event:
         gui_obj.finish_event.set()  # Indicate that the process has completed
-    if gui_obj is not None:
-        gui_obj.failed_items = failed_items
-    if failed_items:
-        print(f"\nCompleted with {len(failed_items)} failures. See gui_obj.failed_items for details.")
