@@ -15,8 +15,10 @@ from dedupe.playable import TapeHashes, UnreadableTapes, load_playable_basis
 from dedupe.prior_edits import load_prior_edits, place_formulas
 from dedupe.remux_plan import build_remux_sheets
 from dedupe.rename_queue import build_rename_queue
+from dedupe.settings import TIMELINE_ENABLE_SPEED_SWEEP
 from dedupe.text import safe_text_cell, unique_in_order
 from dedupe.timestamp_report import load_tape_dates
+from dedupe.tuning import timeline_match_params
 from dedupe.unique_footage import add_unique_footage
 from dedupe.video_files import list_videos_in_folder, normalize_path
 from dedupe.workbook_state import (
@@ -36,12 +38,14 @@ def consolidate_dedupe_reports(
     folder_b: str,
     output_path: str,
     timestamp_report_path: str | None = None,
+    timeline_enable_speed_sweep: bool = TIMELINE_ENABLE_SPEED_SWEEP,
 ) -> pd.DataFrame:
     """
     Merge the scan reports of two folders into one review workbook. Returns the pair table.
 
     The user's entries in the previous workbook are carried over. timestamp_report_path
-    adds each tape's on-screen dates. The workbook has these sheets:
+    adds each tape's on-screen dates, and timeline_enable_speed_sweep applies to the
+    comparison of folder B tapes with each other. The workbook has these sheets:
     - Rename_Queue, Rename_Done: every tape, grouped by match. The user edits these.
     - Remux_Plan, Remux_Short: stretches that only folder A has.
     - Edit_Plan: the user's own list of clips to join.
@@ -82,7 +86,7 @@ def consolidate_dedupe_reports(
     a_summaries = summarise_tapes(a_files, "a", pairs, a_tapes, basis, dates, runtimes)
     b_summaries = summarise_tapes(b_files, "b", pairs, b_tapes, basis, dates, runtimes)
     groups = build_groups(a_summaries, b_summaries, pairs)
-    b_comparisons = compare_b_tapes(groups, hashes, unreadable)
+    b_comparisons = compare_b_tapes(groups, hashes, unreadable, timeline_match_params(timeline_enable_speed_sweep))
     hashes.store.save_if_dirty()
 
     prior = load_prior_edits(output_path)

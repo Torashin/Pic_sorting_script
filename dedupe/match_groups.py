@@ -23,7 +23,6 @@ from dedupe.settings import (
     TIMELINE_POSTFIT_SEED_GAP_S,
 )
 from dedupe.timeline_fit import timeline_postfit_details
-from dedupe.tuning import timeline_match_params
 from dedupe.video_files import normalize_path
 
 
@@ -166,9 +165,14 @@ def _unreadable_pair(group_id: str, tape_1: TapeSummary, tape_2: TapeSummary) ->
     }
 
 
-def compare_b_tapes(groups: list[TapeGroup], hashes: TapeHashes, unreadable: UnreadableTapes) -> list[dict]:
-    """Compare every two B tapes in a group, and leave a note about each on the other."""
-    params = timeline_match_params()
+def compare_b_tapes(
+    groups: list[TapeGroup], hashes: TapeHashes, unreadable: UnreadableTapes, params: dict
+) -> list[dict]:
+    """
+    Compare every two B tapes in a group, and leave a note about each on the other.
+
+    params are the arguments for audio_match_offset.
+    """
     rows = []
     for group in groups:
         if len(group.b_tapes) > 1:

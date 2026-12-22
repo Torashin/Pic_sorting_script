@@ -86,10 +86,12 @@ def run_dedupe_pipeline(
     included_modes = [mode for mode in MATCH_MODES if included[mode]]
     consolidated_report, timestamp_report = _report_path("consolidated"), _report_path("timestamps")
 
-    truth_report = _find_truth_report(directories, included_modes)
-    tuned = {}
-    if auto_tune_timeline:
+    truth_report, tuned = "", {}
+    if auto_tune_timeline and run_timeline_scan:
+        truth_report = _find_truth_report(directories, included_modes)
         tuned = _tune_timeline(directories, truth_report, expected_parts_per_b)
+    elif auto_tune_timeline:
+        print("[tune] skipped, because the tuned settings only apply to a timeline scan.", flush=True)
     else:
         print("[tune] auto-tuning disabled; using defaults.", flush=True)
 
@@ -129,6 +131,7 @@ def run_dedupe_pipeline(
         folder_b=directories[1],
         output_path=consolidated_report,
         timestamp_report_path=timestamp_report if use_dates else None,
+        timeline_enable_speed_sweep=timeline_enable_speed_sweep,
     )
     if pairs.empty:
         print(f"[pipeline] no matches found. {consolidated_report} was not rewritten.", flush=True)
