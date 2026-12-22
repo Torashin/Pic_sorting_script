@@ -9,10 +9,8 @@ import re
 from dataclasses import dataclass
 
 import pandas as pd
-import PySimpleGUI as sg
-from pandas import ExcelWriter
 
-from dedupe.report_files import backup_reports, format_excel_sheet
+from dedupe.report_files import replace_workbook, write_sheets
 from dedupe.settings import REPORTS_DIR
 from dedupe.text import normalize_col_name, safe_text_cell
 from dedupe.video_files import normalize_path
@@ -267,39 +265,9 @@ def select_existing_columns(df: pd.DataFrame, columns: list[str]) -> pd.DataFram
     return df[keep].copy()
 
 
-def _write_sheets(path: str, sheets: dict[str, pd.DataFrame]) -> None:
-    with ExcelWriter(path, engine="openpyxl") as writer:
-        for name, df in sheets.items():
-            if df.empty and name in SHEETS_LEFT_OUT_WHEN_EMPTY:
-                continue
-            df.to_excel(writer, index=False, sheet_name=name)
-            format_excel_sheet(df, writer.sheets[name])
-
-
 def write_consolidated_workbook(output_path: str, sheets: dict[str, pd.DataFrame]) -> None:
-    """Move the previous workbook to the backups folder and write the new one."""
-    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
-    backup_label = ""
-    while True:
-        try:
-            if backup_label is not None and os.path.exists(output_path):
-                backup_reports([output_path], label=backup_label)
-            backup_label = None
-            _write_sheets(output_path, sheets)
-            break
-        except PermissionError:
-            choice = sg.popup_yes_no(
-                f"Can't write to file:\n{output_path}\n\nIt might be open in Excel.\n\nRetry?",
-                title="Export Failed",
-                keep_on_top=True,
-            )
-            if choice != "Yes":
-                print(f"Export to {output_path} aborted by user.")
-                break
-            backup_label = "retry"
-        except Exception as e:
-            sg.popup_error(f"Unexpected error while exporting:\n{e}", title="Export Failed", keep_on_top=True)
-            break
+    sheets = {name: df for name, df in sheets.items() if not (df.empty and name in SHEETS_LEFT_OUT_WHEN_EMPTY)}
+    replace_workbook(output_path, lambda path: write_sheets(path, sheets))
 
 
 def consolidated_sheet_columns(mode_names: list[str], available_columns: list[str]) -> list[str]:

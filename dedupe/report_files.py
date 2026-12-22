@@ -9,6 +9,7 @@ import platform
 import subprocess
 import time
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
 import pandas as pd
@@ -77,36 +78,51 @@ def format_excel_sheet(df: pd.DataFrame, ws) -> None:
                 cell.number_format = fmt
 
 
-def export_excel(df: pd.DataFrame, path: str):
+def _swap_in(new_path: str, path: str) -> None:
+    if os.path.exists(path) and path not in backup_reports([path]):
+        raise PermissionError(path)
+    os.replace(new_path, path)
+
+
+def replace_workbook(path: str, write: Callable[[str], None]) -> None:
     """
-    Write a single-sheet Excel file with bold headers, frozen top row,
-    sane column widths, and simple number formatting.
+    Write a workbook beside the old one, then back up the old one and swap.
+
+    An error while writing leaves the old workbook as it was. Raises if the old
+    workbook stays locked and the user gives up.
     """
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    refresh_backup_before_retry = False
-    while True:
-        try:
-            if refresh_backup_before_retry and os.path.exists(path):
-                backup_reports([path], label="retry")
-                refresh_backup_before_retry = False
-            with ExcelWriter(path, engine="openpyxl") as writer:
-                df.to_excel(writer, index=False, sheet_name="Duplicates")
-                ws = writer.sheets["Duplicates"]
-                format_excel_sheet(df, ws)
-            break
-        except PermissionError:
-            choice = sg.popup_yes_no(
-                f"Can't write to file:\n{path}\n\nIt might be open in Excel.\n\nRetry?",
-                title="Export Failed",
-                keep_on_top=True
-            )
-            if choice != 'Yes':
-                print(f"Export to {path} aborted by user.")
-                break
-            refresh_backup_before_retry = True
-        except Exception as e:
-            sg.popup_error(f"Unexpected error while exporting:\n{e}", title="Export Failed", keep_on_top=True)
-            break
+    root, ext = os.path.splitext(path)
+    unfinished = f"{root}.unfinished{ext}"
+    try:
+        write(unfinished)
+        while True:
+            try:
+                return _swap_in(unfinished, path)
+            except PermissionError as e:
+                choice = sg.popup_yes_no(
+                    f"Can't write to file:\n{path}\n\nIt might be open in Excel.\n\nRetry?",
+                    title="Export Failed",
+                    keep_on_top=True,
+                )
+                if choice != "Yes":
+                    raise RuntimeError(f"{path} was not written. Close it in Excel and run again.") from e
+    finally:
+        if os.path.exists(unfinished):
+            os.remove(unfinished)
+
+
+def write_sheets(path: str, sheets: dict[str, pd.DataFrame]) -> None:
+    """Write formatted sheets to a new workbook."""
+    with ExcelWriter(path, engine="openpyxl") as writer:
+        for name, df in sheets.items():
+            df.to_excel(writer, index=False, sheet_name=name)
+            format_excel_sheet(df, writer.sheets[name])
+
+
+def export_excel(df: pd.DataFrame, path: str) -> None:
+    """Write a formatted single-sheet workbook. The file it replaces goes to the backups folder."""
+    replace_workbook(path, lambda new_path: write_sheets(new_path, {"Duplicates": df}))
 
 
 def infer_mode_from_path(path: str) -> str:
@@ -154,22 +170,11 @@ def backup_reports(report_paths: list[str], *, label: str = "") -> dict[str, str
     return backups
 
 
-def _latest_archived_report_for(canonical_report_path: str) -> str | None:
-    """
-    Return the newest archived backup for a canonical report path, or None.
-    Example canonical path: reports/dedupe_timeline.xlsx
-    Archived layout: reports/archive/backups/dedupe_timeline__YYYYMMDD_HHMMSS*.xlsx
-    """
-    try:
-        stem = Path(canonical_report_path).stem
-    except Exception:
-        return None
-    backup_dir = os.path.join(REPORTS_DIR, "archive", "backups")
-    pattern = os.path.join(backup_dir, f"{stem}__*.xlsx")
-    candidates = [p for p in glob.glob(pattern) if os.path.isfile(p)]
-    if not candidates:
-        return None
-    return max(candidates, key=os.path.getmtime)
+def archived_copies(report_path: str) -> list[str]:
+    """Backups of a report, newest first."""
+    stem = glob.escape(Path(report_path).stem)
+    found = glob.glob(os.path.join(REPORTS_DIR, "archive", "backups", f"{stem}__*.xlsx"))
+    return sorted(found, key=os.path.getmtime, reverse=True)
 
 
 def resolve_report_path(canonical_report_path: str) -> tuple[str | None, bool]:
@@ -179,10 +184,8 @@ def resolve_report_path(canonical_report_path: str) -> tuple[str | None, bool]:
     """
     if os.path.exists(canonical_report_path):
         return canonical_report_path, False
-    archived = _latest_archived_report_for(canonical_report_path)
-    if archived and os.path.exists(archived):
-        return archived, True
-    return None, False
+    archived = archived_copies(canonical_report_path)
+    return (archived[0], True) if archived else (None, False)
 
 
 def open_excel_file(path):

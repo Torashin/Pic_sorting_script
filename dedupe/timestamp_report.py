@@ -9,7 +9,7 @@ import pandas as pd
 from openpyxl import load_workbook
 
 from dedupe.hash_store import VideoHashStore
-from dedupe.report_files import backup_reports
+from dedupe.report_files import replace_workbook
 from dedupe.settings import REPORTS_DIR, TIMESTAMP_SUMMARY_VERSION
 from dedupe.text import normalize_col_name, safe_text_cell
 from dedupe.timestamps import summarize_osd_candidates, timestamp_summary_differs
@@ -116,9 +116,7 @@ def _refresh_timestamp_report_from_cache(report_path: str) -> int:
 
     if changed_rows:
         try:
-            if os.path.exists(report_path):
-                backup_reports([report_path], label="refresh")
-            wb.save(report_path)
+            replace_workbook(report_path, wb.save)
         except Exception as e:
             print(f"[timestamps] warning: failed saving refreshed timestamp report {report_path}: {e}", flush=True)
             return 0

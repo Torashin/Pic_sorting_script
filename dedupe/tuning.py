@@ -7,13 +7,12 @@ import time
 
 import numpy as np
 import pandas as pd
-from pandas import ExcelWriter
 
 from audio_processing import ffprobe_duration_seconds
 from dedupe.hash_store import VideoHashStore
 from dedupe.hashing import bytes_to_int64, filter_hash_seq
 from dedupe.pair_match import audio_match_offset, resolve_timeline_speed_search
-from dedupe.report_files import format_excel_sheet
+from dedupe.report_files import replace_workbook, write_sheets
 from dedupe.settings import (
     TIMELINE_BIN_S,
     TIMELINE_BRUTE_MAX,
@@ -480,25 +479,14 @@ def auto_tune_timeline_from_reports(
         "tuning_mode": "cache_replay",
     }])
 
+    sheets = {"Chosen": pd.DataFrame([{"mode": "timeline", **timeline_kwargs}]), "TruthSummary": summary_df}
+    if not timeline_table.empty:
+        sheets["TimelineCombos"] = timeline_table.sort_values(by=["recall", "score", "precision"], ascending=False)
     try:
-        os.makedirs(os.path.dirname(tuning_report_path) or ".", exist_ok=True)
-        with ExcelWriter(tuning_report_path, engine="openpyxl") as writer:
-            chosen_df = pd.DataFrame([{"mode": "timeline", **timeline_kwargs}])
-            chosen_df.to_excel(writer, index=False, sheet_name="Chosen")
-            format_excel_sheet(chosen_df, writer.sheets["Chosen"])
-
-            summary_df.to_excel(writer, index=False, sheet_name="TruthSummary")
-            format_excel_sheet(summary_df, writer.sheets["TruthSummary"])
-
-            if not timeline_table.empty:
-                timeline_sorted = timeline_table.sort_values(
-                    by=["recall", "score", "precision"],
-                    ascending=[False, False, False],
-                ).reset_index(drop=True)
-                timeline_sorted.to_excel(writer, index=False, sheet_name="TimelineCombos")
-                format_excel_sheet(timeline_sorted, writer.sheets["TimelineCombos"])
+        replace_workbook(tuning_report_path, lambda path: write_sheets(path, sheets))
         print(f"[tune] wrote tuning report: {tuning_report_path}", flush=True)
     except Exception as e:
+        # The report is only a record. The chosen settings are still good without it.
         print(f"[tune] failed writing tuning report: {e}", flush=True)
 
     return timeline_kwargs
