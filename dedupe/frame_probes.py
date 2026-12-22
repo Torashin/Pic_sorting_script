@@ -124,10 +124,11 @@ def sample_segment_probe_descriptors(
     probe_offsets = np.linspace(0.0, float(seg_len_s), max(1, int(probe_count)) + 2, dtype=np.float64)[1:-1]
     out: list[tuple[float, tuple[np.ndarray, np.ndarray]]] = []
     for probe_off in probe_offsets.tolist():
-        best_frame = min(frames, key=lambda item: abs((float(item[0]) - float(seg_start_s)) - float(probe_off)))
-        desc = _timeline_probe_descriptor(best_frame[1])
+        frame_t_s, frame = min(frames, key=lambda item: abs(item[0] - seg_start_s - probe_off))
+        desc = _timeline_probe_descriptor(frame)
         if desc is not None:
-            out.append((float(probe_off), desc))
+            # The frame's own time, not the wanted one: only whole steps line up with the other tape's grid.
+            out.append((frame_t_s - seg_start_s, desc))
     return out
 
 
