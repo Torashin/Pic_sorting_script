@@ -23,9 +23,13 @@ import time
 import filetype
 import imagehash
 from PIL import Image
+from pillow_heif import register_heif_opener
 
 from photos.dates import analyse_date, parentdirname
 from photos.metadata import get_metadata
+
+# Lets image_hash read HEIC photos.
+register_heif_opener()
 
 
 class FileObject:

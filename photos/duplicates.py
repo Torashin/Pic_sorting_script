@@ -16,6 +16,8 @@
 
 """Decide whether two files are the same photo or video."""
 
+import filecmp
+
 from photos.dates import secondsbetween
 from photos.metadata import exiftool_supported, get_media_type
 
@@ -90,12 +92,11 @@ def compare_exif(fileobj1, fileobj2, filetype):
             if (key == 'EXIF:ExifImageWidth' or key == 'EXIF:ExifImageHeight') and metadata1.get('EXIF:Orientation') != metadata2.get('EXIF:Orientation'):
                 pass
             elif key == 'EXIF:DateTimeOriginal':
-                if abs(secondsbetween(value1, value2)) <= 1:
-                    print('Meta dates are very slightly different - assuming to be the same')
-                    pass
-                elif fileobj1.decided_date.replace("-", ":") == value2 or fileobj2.decided_date.replace("-", ":") == value1:
-                    print('Decided date matches date taken')
-                    pass
+                # A date chosen for one file may stand in for the other's capture time.
+                chosen = ((fileobj1, value2), (fileobj2, value1))
+                if abs(secondsbetween(value1, value2)) > 1 and not any(
+                        f.decided_date and f.decided_date.replace("-", ":") == other for f, other in chosen):
+                    return 'different'
             else:
                 return 'different'
     if len(missing_keys) == len(meta_tags):
@@ -113,19 +114,6 @@ def imgcomp(fileobj1, fileobj2):
         return 0
 
 
-def are_meta_duplicates(fileobj1, fileobj2):
-    filetype = get_media_type(fileobj1.abs_path)
-    if not filetype:
-        return False
-    meta_comp_result = compare_exif(fileobj1, fileobj2, filetype)  # Compare metadata
-    if meta_comp_result in ['same']:
-        return True
-    elif meta_comp_result in ['all missing']:
-        return 'unknown'
-    else:
-        return False
-
-
 def are_hash_duplicates(fileobj1, fileobj2, SIMILARITY_THRESHOLD=0.99):
     if not fileobj1.image_hash or not fileobj2.image_hash:
         print(f"Skipping hash compare because one or both files lacked a hash: {fileobj1.abs_path}, {fileobj2.abs_path}")
@@ -136,15 +124,15 @@ def are_hash_duplicates(fileobj1, fileobj2, SIMILARITY_THRESHOLD=0.99):
         return False
 
 
-def are_duplicates_OS_dependent(path1, path2, filemanager):
+def are_duplicates(path1, path2, filemanager):
+    """Matching metadata is not enough: the pictures or the bytes must match as well."""
+    media_type = get_media_type(path1)
+    if not media_type:
+        return False
+    if filecmp.cmp(path1, path2, shallow=False):
+        return True
     fileobj1 = filemanager.get_file(path1)
     fileobj2 = filemanager.get_file(path2)
-    if exiftool_supported:
-        result = are_meta_duplicates(fileobj1, fileobj2)
-        if result in ['unknown']:
-            print('Trying hash dupliate comparison instead')
-            return are_hash_duplicates(fileobj1, fileobj2)
-        else:
-            return result
-    else:
-        return are_hash_duplicates(fileobj1, fileobj2)
+    if exiftool_supported and compare_exif(fileobj1, fileobj2, media_type) not in ('same', 'all missing'):
+        return False
+    return are_hash_duplicates(fileobj1, fileobj2)

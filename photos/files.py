@@ -22,7 +22,7 @@ import pathlib
 import shutil
 import uuid
 
-from photos.duplicates import are_duplicates_OS_dependent
+from photos.duplicates import are_duplicates
 from photos.metadata import edit_metadata, get_media_type, set_creation_date
 
 
@@ -117,7 +117,7 @@ def place_file(fileobj, filemanager, move, duplicate_check=True):
                 print(f'{fileobj.abs_path} is already in place')
                 return existing
             if (duplicate_check and fileobj.problem_path != '/Duplicates/'
-                    and are_duplicates_OS_dependent(fileobj.abs_path, existing, filemanager)):
+                    and are_duplicates(fileobj.abs_path, existing, filemanager)):
                 print(f'{fileobj.abs_path} has been recognised as a duplicate of {existing}')
                 fileobj.problem_path = '/Duplicates/'
             else:
