@@ -18,6 +18,7 @@ from dedupe.settings import (
     ANCHOR_WINDOW_S,
     FFMPEG_THREADS,
     TIMELINE_MAX_BITCOUNT,
+    TIMELINE_MAX_UNREAD_END_S,
     TIMELINE_MIN_BITCOUNT,
     TIMELINE_STEP_S,
     TIMESTAMP_SCAN_FRAME_H,
@@ -103,21 +104,24 @@ def estimate_trim_bounds(
 
     # Compute trims from (possibly empty) regions
     trim_head = 0.0
+    head_all_silent = tail_all_silent = False
     if head_regions:
         s0, e0 = head_regions[0]
         if s0 <= 0.3:  # only if silence starts ~at 0 s
             trim_head = min(e0, guard_head_max_s)
+            head_all_silent = e0 >= head_scan_s - 1.0
 
     trim_tail = 0.0
     if tail_regions and duration > 0.0:
         s_last, e_last = tail_regions[-1]
         if (duration - e_last) <= 1.0:  # ends ~at EOF
             trim_tail = min(duration - s_last, guard_tail_max_s)
+            tail_all_silent = duration - s_last >= tail_scan_s - 1.0
 
     trim_head = round(max(0.0, min(trim_head, guard_head_max_s)), 1)
     trim_tail = round(max(0.0, min(trim_tail, guard_tail_max_s)), 1)
-    # A silent soundtrack says nothing about the picture; trimming it all would leave no frames.
-    if duration > 0.0 and trim_head + trim_tail >= duration:
+    # A soundtrack that is silent throughout says nothing about where the picture is.
+    if (head_all_silent and tail_all_silent) or (duration > 0.0 and trim_head + trim_tail >= duration):
         return 0.0, 0.0
     return trim_head, trim_tail
 
@@ -306,10 +310,15 @@ def sample_timeline_hashes(
         return []
 
     samples: list[tuple[float, bytes]] = []
+    read_to_s = start_s
     for t, gray in stream_gray_frames_ffmpeg(path, start_s, duration_s, fps=fps):
+        read_to_s = t + step_s
         h = phash64_from_gray(gray)
         bits = bytes_to_int64(h).bit_count()
         if bits < min_bitcount or bits > max_bitcount:
             continue
         samples.append((t, h))
+    # FFmpeg reports success on a file that is cut off. Its missing end must not pass for blank tape.
+    if end_s - read_to_s > TIMELINE_MAX_UNREAD_END_S:
+        raise RuntimeError(f"Only the first {read_to_s:.0f} s of {end_s:.0f} s could be read: {path}")
     return samples

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 from dataclasses import dataclass, field
 
@@ -38,7 +39,9 @@ def append_sheets(report_path: str, sheets: list[Sheet], label: str) -> None:
             ws.column_dimensions["A"].width = min(max(len(str(row[0])) for row in sheet.rows) + 2, 120)
             for column, width in sheet.widths.items():
                 ws.column_dimensions[column].width = width
-        wb.save(report_path)
+        unfinished = f"{report_path}.unfinished"
+        wb.save(unfinished)
+        os.replace(unfinished, report_path)
         for sheet in filled:
             print(f"[{label}] {len(sheet.rows)} {sheet.note}", flush=True)
     except Exception as e:

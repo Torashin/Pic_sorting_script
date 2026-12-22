@@ -3,8 +3,10 @@
 import os
 import shutil
 import unittest
+from unittest import mock
 
-from dedupe.prior_edits import TypedFormula
+from dedupe.prior_edits import TypedFormula, load_prior_edits
+from dedupe.report_files import WorkbookChanged
 from report_fixtures import WORKBOOK, ReportCase, edit_workbook, row_for, row_number
 
 
@@ -96,6 +98,26 @@ class PriorEditsTests(ReportCase):
         self.assertEqual(rows[0]["execution_status"], '=IF(A2="x","execute","")')
         self.assertEqual(rows[2]["my column"], "mine")
 
+    def test_edit_plan_times_survive_repeated_rebuilds(self):
+        with edit_workbook() as (_book, put):
+            put("Edit_Plan", 2, {"output_name": "one.mkv", "segment_start_s": 60, "segment_end_s": 600})
+        for _ in range(3):
+            row = self.consolidate()["Edit_Plan"][0]
+            self.assertEqual((row["segment_start_s"].total_seconds(), row["segment_end_s"].total_seconds()), (60, 600))
+
+    def test_changes_saved_during_a_rebuild_are_not_overwritten(self):
+        def saved_meanwhile(path):
+            edits = load_prior_edits(path)
+            self.edit_tape(self.b, notes="typed during the rebuild, and saved")
+            return edits
+
+        with mock.patch("dedupe.consolidate.load_prior_edits", saved_meanwhile):
+            with self.assertRaises(WorkbookChanged):
+                self.consolidate()
+        self.assertEqual(
+            row_for(self.consolidate()["Rename_Queue"], file_path=self.b)["notes"], "typed during the rebuild, and saved"
+        )
+
     def test_changed_segment_gets_the_old_notes_but_not_the_old_decision(self):
         self.edit_segment(
             workflow_status="done", execution_status="run", proposed_output_name="clip.mkv", notes="party"
@@ -135,7 +157,9 @@ class PriorEditsTests(ReportCase):
 class TypedFormulaTests(unittest.TestCase):
     def test_formula_about_another_row_becomes_its_result_when_it_moves(self):
         formula = TypedFormula('=D4&" part 2"', "D5", "picnic part 2")
-        self.assertEqual(formula.text_at("D5"), '=D4&" part 2"')
+        self.assertEqual(formula.text_at("D5", rows_moved=False), '=D4&" part 2"')
+        # Its own cell can stay put while the row above it changes.
+        self.assertEqual(formula.text_at("D5"), "picnic part 2")
         self.assertEqual(formula.text_at("D9"), "picnic part 2")
 
 

@@ -273,9 +273,11 @@ def select_existing_columns(df: pd.DataFrame, columns: list[str]) -> pd.DataFram
     return df[keep].copy()
 
 
-def write_consolidated_workbook(output_path: str, sheets: dict[str, pd.DataFrame]) -> None:
+def write_consolidated_workbook(
+    output_path: str, sheets: dict[str, pd.DataFrame], read_state: tuple[int, int] | None
+) -> None:
     sheets = {name: df for name, df in sheets.items() if not (df.empty and name in SHEETS_LEFT_OUT_WHEN_EMPTY)}
-    replace_workbook(output_path, lambda path: write_sheets(path, sheets))
+    replace_workbook(output_path, lambda path: write_sheets(path, sheets), read_state=read_state)
 
 
 def consolidated_sheet_columns(mode_names: list[str], available_columns: list[str]) -> list[str]:

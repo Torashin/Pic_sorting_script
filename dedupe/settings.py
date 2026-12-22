@@ -84,6 +84,7 @@ AUDIO_MUTUAL_OVERLAP_RATIO_MIN = 0.55      # require overlap support on both A/B
 
 # Timeline video fingerprints (offset voting)
 TIMELINE_STEP_S         = 1.0   # sampling interval (s); lower = more accurate, slower.
+TIMELINE_MAX_UNREAD_END_S = 30.0  # a tape whose frames stop this far before its end is unreadable, not blank.
 TIMELINE_HAMMING_THRESH = 16    # loose per-frame threshold for offset voting.
 TIMELINE_STRICT_HAMMING_THRESH = 13  # strict threshold for contiguous verification.
 TIMELINE_BIN_S          = 1.0   # offset histogram bin width.

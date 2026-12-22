@@ -8,6 +8,31 @@ from dedupe.hashing import hamming64
 from dedupe.settings import ANCHOR_HAMMING_THRESH, ANCHOR_MAX_MAD_S, ANCHOR_MIN_FRACTION
 
 
+def _nearest_offsets(
+    queries: list[tuple[float, bytes]], targets: list[tuple[float, bytes]], hamming_thresh: int
+) -> list[float]:
+    """Time difference to the most similar target, for each query that has one within the threshold."""
+    offsets: list[float] = []
+    for t_s, query in queries:
+        best = 65
+        best_t = 0.0
+        for target_t, target in targets:
+            d = hamming64(query, target)
+            if d < best:
+                best, best_t = d, target_t
+                if best == 0:
+                    break
+        if best <= hamming_thresh:
+            offsets.append(t_s - best_t)
+    return offsets
+
+
+def _median_and_mad(offsets: list[float]) -> tuple[float, float]:
+    offs = np.array(offsets, dtype=np.float64)
+    med = float(np.median(offs))
+    return med, float(np.median(np.abs(offs - med)))
+
+
 def match_anchor_sets(
     a: list[tuple[float, bytes]],
     b: list[tuple[float, bytes]],
@@ -23,32 +48,11 @@ def match_anchor_sets(
         return 0.0, 0.0, float("inf")
 
     queries, targets = (a, b) if len(a) <= len(b) else (b, a)
-    t_hashes = [h for _, h in targets]
-
-    offsets: list[float] = []
-    num_good = 0
-    for t_s, qh in queries:
-        best = 65
-        best_idx = -1
-        for idx, th in enumerate(t_hashes):
-            d = hamming64(qh, th)
-            if d < best:
-                best = d
-                best_idx = idx
-                if best == 0:
-                    break
-        if best_idx >= 0 and best <= hamming_thresh:
-            num_good += 1
-            ref_s = targets[best_idx][0]
-            offsets.append(t_s - ref_s)
-
-    if num_good == 0:
+    offsets = _nearest_offsets(queries, targets, hamming_thresh)
+    if not offsets:
         return 0.0, 0.0, float("inf")
-
-    offs = np.array(offsets, dtype=np.float64)
-    med = float(np.median(offs))
-    mad = float(np.median(np.abs(offs - med)))
-    return num_good / float(len(queries)), med, mad
+    med, mad = _median_and_mad(offsets)
+    return len(offsets) / float(len(queries)), med, mad
 
 
 def compare_anchors(
@@ -78,30 +82,11 @@ def median_offset_ordered(
     """
     if not a_list or not b_list:
         return 0.0, float("inf"), 0.0
-    offsets: list[float] = []
-    good = 0
-    b_hashes = [h for _, h in b_list]
-    for t_a, h_a in a_list:
-        best = 65
-        best_idx = -1
-        for idx, h_b in enumerate(b_hashes):
-            d = hamming64(h_a, h_b)
-            if d < best:
-                best = d
-                best_idx = idx
-                if best == 0:
-                    break
-        if best_idx >= 0 and best <= hamming_thresh:
-            good += 1
-            t_b = b_list[best_idx][0]
-            offsets.append(t_a - t_b)
-    if good == 0:
+    offsets = _nearest_offsets(a_list, b_list, hamming_thresh)
+    if not offsets:
         return 0.0, float("inf"), 0.0
-    offs = np.array(offsets, dtype=np.float64)
-    med = float(np.median(offs))
-    mad = float(np.median(np.abs(offs - med)))
-    frac = good / float(len(a_list))
-    return med, mad, frac
+    med, mad = _median_and_mad(offsets)
+    return med, mad, len(offsets) / float(len(a_list))
 
 
 def decide_subset_match(

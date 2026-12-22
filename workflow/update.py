@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Callable
 
 import openpyxl
 
-from dedupe.report_files import replace_workbook
+from dedupe.report_files import WorkbookChanged, file_state, replace_workbook
 from dedupe.workbook_state import EDIT_PLAN_SHEET_COLUMNS
 from workflow.cells import path_key, safe_text
 
@@ -21,8 +22,17 @@ NAME_LIST_HEADERS = {"matched_file_names", "matched_file_a_names", "matched_file
 MODE_REPORTS = ("anchors", "legacy", "audio", "timeline", "timestamps")
 
 
-def _save(path: str | Path, wb: openpyxl.Workbook) -> None:
-    replace_workbook(str(path), wb.save, backup_label="workflow")
+def _change_workbook(path: str | Path, change: Callable[[openpyxl.Workbook], bool]) -> None:
+    """Load, change and save a workbook. change returns whether there is anything to save."""
+    while True:
+        read_state = file_state(str(path))
+        wb = openpyxl.load_workbook(path, data_only=False)
+        if not change(wb):
+            return
+        try:
+            return replace_workbook(str(path), wb.save, backup_label="workflow", read_state=read_state)
+        except WorkbookChanged:
+            print(f"[workflow] {path} was saved meanwhile. Updating the new version.", flush=True)
 
 
 def _build_header_map(ws) -> dict[str, int]:
@@ -92,13 +102,21 @@ class _Renamed:
 
 
 def _result_row(wb, result: dict[str, object]):
-    """The sheet, row number and header map a result came from, or None."""
+    """The sheet, row number and header map a result came from. None if that row holds another file now."""
     sheet_name = safe_text(result.get("sheet"))
     row_idx = int(result.get("row") or 0)
     if sheet_name not in wb.sheetnames or row_idx < 2:
         return None
     ws = wb[sheet_name]
-    return ws, row_idx, _build_header_map(ws)
+    headers = _build_header_map(ws)
+    # The user may have sorted or added rows while a long run was going on.
+    column = headers.get("file_path") or headers.get("source_file_path")
+    path = ws.cell(row=row_idx, column=column).value if column else None
+    expected = result["target_path"] if result["status"] == "renamed" else result["source_path"]
+    if _is_path(path) and path_key(path) != path_key(str(expected)):
+        print(f"[workflow] {sheet_name} row {row_idx} is not {expected} any more, so it was not marked done.", flush=True)
+        return None
+    return ws, row_idx, headers
 
 
 def _set_cell(ws, row_idx: int, headers: dict[str, int], header: str, value: str) -> None:
@@ -113,24 +131,23 @@ def update_after_renames(workbook_path: str, results: list[dict[str, object]]) -
         return
     book = Path(workbook_path)
     paths = [book] + [p for p in (book.with_name(f"dedupe_{m}.xlsx") for m in MODE_REPORTS) if p.exists()]
-    workbooks = [openpyxl.load_workbook(p, data_only=False) for p in paths]
-    follow = _Renamed(renamed, workbooks)
+    follow = _Renamed(renamed, [openpyxl.load_workbook(p, data_only=False) for p in paths])
+
+    def follow_and_mark_done(wb: openpyxl.Workbook) -> bool:
+        follow.apply(wb)
+        for row in renamed:
+            found = _result_row(wb, row)
+            if found:
+                _set_cell(*found, "execution_status", "done")
+                _set_cell(*found, "file_path", str(row["target_path"]))
+                _set_cell(*found, "file_name", Path(str(row["target_path"])).name)
+        return True
 
     failures: list[Exception] = []
-    for path, wb in zip(paths, workbooks, strict=True):
-        changed = follow.apply(wb)
-        if path == book:
-            for row in renamed:
-                found = _result_row(wb, row)
-                if found:
-                    _set_cell(*found, "execution_status", "done")
-                    _set_cell(*found, "file_path", str(row["target_path"]))
-                    _set_cell(*found, "file_name", Path(str(row["target_path"])).name)
-        elif not changed:
-            continue
+    for path in paths:
         # One locked file must not leave the others still using the old names.
         try:
-            _save(path, wb)
+            _change_workbook(path, follow_and_mark_done if path == book else follow.apply)
         except OSError as exc:
             print(f"[workflow] {path} was not updated with the new names: {exc}", flush=True)
             failures.append(exc)
@@ -143,23 +160,26 @@ def mark_done(workbook_path: str, results: list[dict[str, object]], status: str)
     finished = [row for row in results if row.get("status") == status]
     if not finished:
         return
-    wb = openpyxl.load_workbook(workbook_path, data_only=False)
-    for row in finished:
-        found = _result_row(wb, row)
-        if found:
-            _set_cell(*found, "execution_status", "done")
-    _save(workbook_path, wb)
+
+    def change(wb: openpyxl.Workbook) -> bool:
+        for row in finished:
+            found = _result_row(wb, row)
+            if found:
+                _set_cell(*found, "execution_status", "done")
+        return True
+
+    _change_workbook(workbook_path, change)
 
 
 def ensure_edit_plan_sheet(workbook_path: str) -> None:
     """Give the user an Edit_Plan sheet with every column, leaving what is there in place."""
-    wb = openpyxl.load_workbook(workbook_path, data_only=False)
-    ws = wb["Edit_Plan"] if "Edit_Plan" in wb.sheetnames else wb.create_sheet("Edit_Plan")
-    present = _build_header_map(ws)
-    missing = [column for column in EDIT_PLAN_SHEET_COLUMNS if column not in present]
-    if not missing:
-        return
-    last = max(present.values(), default=0)
-    for col_idx, header in enumerate(missing, start=last + 1):
-        ws.cell(row=1, column=col_idx).value = header
-    _save(workbook_path, wb)
+    def change(wb: openpyxl.Workbook) -> bool:
+        ws = wb["Edit_Plan"] if "Edit_Plan" in wb.sheetnames else wb.create_sheet("Edit_Plan")
+        present = _build_header_map(ws)
+        missing = [column for column in EDIT_PLAN_SHEET_COLUMNS if column not in present]
+        last = max(present.values(), default=0)
+        for col_idx, header in enumerate(missing, start=last + 1):
+            ws.cell(row=1, column=col_idx).value = header
+        return bool(missing)
+
+    _change_workbook(workbook_path, change)

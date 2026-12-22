@@ -93,10 +93,25 @@ def _copy_to_backups(path: str, label: str) -> str:
     return copy
 
 
-def _swap_in(new_path: str, path: str, label: str) -> None:
+class WorkbookChanged(RuntimeError):
+    """The user saved the workbook after it was read, so replacing it would drop their changes."""
+
+
+def file_state(path: str) -> tuple[int, int] | None:
+    """Changes whenever the file is saved. None if there is no file."""
+    try:
+        stat = os.stat(path)
+    except FileNotFoundError:
+        return None
+    return stat.st_mtime_ns, stat.st_size
+
+
+def _swap_in(new_path: str, path: str, label: str, read_state: tuple[int, int] | None) -> None:
     if not os.path.exists(path):
         os.replace(new_path, path)
         return
+    if read_state and file_state(path) != read_state:
+        raise WorkbookChanged(f"{path} was saved by someone else meanwhile, so it was left as it is. Run again.")
     backup = _copy_to_backups(path, label)
     try:
         os.replace(new_path, path)
@@ -107,12 +122,19 @@ def _swap_in(new_path: str, path: str, label: str) -> None:
     print(f"[reports] backup: {path} -> {backup}", flush=True)
 
 
-def replace_workbook(path: str, write: Callable[[str], None], *, backup_label: str = "") -> None:
+def replace_workbook(
+    path: str,
+    write: Callable[[str], None],
+    *,
+    backup_label: str = "",
+    read_state: tuple[int, int] | None = None,
+) -> None:
     """
     Write a workbook beside the old one, then back up the old one and swap.
 
     A failure at any step leaves the old workbook as it was. Raises if the old
-    workbook stays locked and the user gives up.
+    workbook stays locked and the user gives up. With read_state, the file_state from
+    before the old workbook was read, raises WorkbookChanged if it was saved since.
     """
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     root, ext = os.path.splitext(path)
@@ -121,7 +143,7 @@ def replace_workbook(path: str, write: Callable[[str], None], *, backup_label: s
         write(unfinished)
         while True:
             try:
-                return _swap_in(unfinished, path, backup_label)
+                return _swap_in(unfinished, path, backup_label, read_state)
             except PermissionError as e:
                 choice = sg.popup_yes_no(
                     f"Can't write to file:\n{path}\n\nIt might be open in Excel.\n\nRetry?",

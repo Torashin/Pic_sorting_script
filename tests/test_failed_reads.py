@@ -71,6 +71,15 @@ class DecoderFailureTests(StoreTestCase):
         path.write_bytes(data)
         self.assertGreater(len(list(frames.stream_gray_frames_ffmpeg(str(path), 0.0, 20.0))), 10)
 
+    def test_file_cut_off_part_way_is_unreadable_not_short(self):
+        path = self.root / "cut_off.mkv"
+        make_clip(path, audio=False, seconds=80)
+        store = self.open_store()
+        self.assertGreater(len(store.get_timeline(str(path))[0]), 75)
+        path.write_bytes(path.read_bytes()[:path.stat().st_size // 3])
+        with self.assertRaisesRegex(RuntimeError, "Only the first"):
+            store.get_timeline(str(path))
+
     def test_stopping_a_stream_early_is_not_an_error(self):
         path = self.root / "clip.mkv"
         make_clip(path)

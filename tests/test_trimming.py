@@ -17,6 +17,13 @@ class TrimTests(StoreTestCase):
         with mock.patch("dedupe.frames.detect_head_tail_silence_ffmpeg", return_value=silent):
             self.assertEqual(frames.estimate_trim_bounds("tape_a.mkv"), (0.0, 0.0))
 
+    def test_a_silent_track_on_a_long_tape_does_not_trim_it(self):
+        silent = {"duration_s": 2400.0, "head_silences": [(0.0, 90.0)], "tail_silences": [(600.0, 2400.0)]}
+        with mock.patch("dedupe.frames.detect_head_tail_silence_ffmpeg", return_value=silent):
+            self.assertEqual(frames.estimate_trim_bounds("tape_a.mkv"), (0.0, 0.0))
+            silent["head_silences"] = [(0.0, 4.0)]
+            self.assertEqual(frames.estimate_trim_bounds("tape_a.mkv"), (4.0, 1800.0))
+
     @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"),
                          "Requires FFmpeg and ffprobe on PATH")
     def test_mono_and_stereo_are_measured_at_the_same_level(self):

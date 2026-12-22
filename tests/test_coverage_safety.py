@@ -44,6 +44,14 @@ class UniqueFootageTests(ReportCase):
         self.assert_kept(sheets, a, [(520.0, 600.0)])
         self.assertFalse(sheets["Consolidated"][0]["rename_ready"])
 
+    def test_longer_gap_than_b_has_is_not_all_shared(self):
+        a, b = self.tape("a", "tape_a.mkv", 600.0), self.tape("b", "tape_b.mkv", 528.0)
+        self.match(a, b, [(0.0, 520.0)], [(0.0, 520.0)])
+        sheets = self.consolidate()
+        self.assertEqual(len(sheets["Remux_Plan"]), 1)
+        self.assertLess(row_for(sheets["A_Coverage"], file_a=a)["timeline_a_unique_covered_est_pct"], 90.0)
+        self.assertNotEqual(row_for(sheets["Rename_Queue"], file_path=a)["triage_tier"], "A")
+
     def test_gap_at_the_other_end_of_b_does_not_count_as_shared(self):
         a, b = self.tape("a", "tape_a.mkv", 600.0), self.tape("b", "tape_b.mkv", 600.0)
         self.match(a, b, [(0.0, 520.0)], [(80.0, 600.0)])

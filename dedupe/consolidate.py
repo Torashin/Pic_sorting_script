@@ -15,6 +15,7 @@ from dedupe.playable import TapeHashes, UnreadableTapes, load_playable_basis
 from dedupe.prior_edits import load_prior_edits, place_formulas
 from dedupe.remux_plan import build_remux_sheets
 from dedupe.rename_queue import build_rename_queue
+from dedupe.report_files import file_state
 from dedupe.settings import TIMELINE_ENABLE_SPEED_SWEEP
 from dedupe.text import safe_text_cell, unique_in_order
 from dedupe.timestamp_report import load_tape_dates
@@ -89,6 +90,7 @@ def consolidate_dedupe_reports(
     b_comparisons = compare_b_tapes(groups, hashes, unreadable, timeline_match_params(timeline_enable_speed_sweep))
     hashes.store.save_if_dirty()
 
+    read_state = file_state(output_path)
     prior = load_prior_edits(output_path)
     remux_plan, remux_short = build_remux_sheets(groups, pairs, prior, unreadable)
     # Every step above can find a tape that cannot be read, so the advice comes last.
@@ -112,7 +114,10 @@ def consolidate_dedupe_reports(
         "Unmatched_B": unmatched_sheet(b_coverage, "b"),
     }
     _check_sheets(sheets)
-    write_consolidated_workbook(output_path, {name: _blank_missing_text(place_formulas(df)) for name, df in sheets.items()})
+    finished = {
+        name: _blank_missing_text(place_formulas(df, rows_moved=name != "Edit_Plan")) for name, df in sheets.items()
+    }
+    write_consolidated_workbook(output_path, finished, read_state)
     print(f"[consolidate] Wrote {len(pairs)} row(s) to {output_path}")
     return pairs
 

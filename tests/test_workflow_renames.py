@@ -3,8 +3,10 @@
 import json
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from test_workflow_support import WorkflowCase
+from workflow import update
 
 
 def queue_row(path, new_name, **extra):
@@ -31,6 +33,25 @@ class RenameRecordTests(WorkflowCase):
         names = [(Path(r["file_path"]).name, r["file_name"]) for r in self.rows("Rename_Queue")]
         self.assertEqual(names, [("c.mkv", "c.mkv"), ("b.mkv", "b.mkv")])
         self.assertEqual([Path(r["source_file_path"]).name for r in self.rows("Remux_Plan")], ["b.mkv", "c.mkv"])
+
+    def test_changes_saved_during_the_update_are_kept(self):
+        old, other = self.file("a.mkv"), self.file("z.mkv")
+        self.workbook(Rename_Queue=[queue_row(old, "new")])
+        real, calls = update.replace_workbook, []
+
+        def saved_first(path, write, **options):
+            if not calls:
+                # The user sorts another tape above the renamed one, and saves.
+                self.workbook(Rename_Queue=[{**queue_row(other, ""), "execution_status": None, "notes": "typed"},
+                                            queue_row(old, "new")])
+            calls.append(path)
+            return real(path, write, **options)
+
+        with mock.patch.object(update, "replace_workbook", saved_first):
+            self.run_workflow(mode="rename")
+        rows = self.rows("Rename_Queue")
+        self.assertEqual((rows[0]["notes"], rows[0]["file_path"], rows[0]["execution_status"]), ("typed", other, None))
+        self.assertEqual(Path(rows[1]["file_path"]).name, "new.mkv")
 
     def test_names_shared_between_folders_are_left_alone(self):
         one, two = self.file("A/t.mkv"), self.file("B/t.mkv")

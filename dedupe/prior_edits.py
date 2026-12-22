@@ -39,16 +39,23 @@ class TypedFormula:
     def __str__(self) -> str:
         return safe_text_cell(self.result)
 
-    def text_at(self, cell: str) -> str:
-        """The formula for another cell, adjusted the way Excel adjusts one that is copied."""
-        if cell == self.cell:
+    def text_at(self, cell: str, *, rows_moved: bool = True) -> str:
+        """
+        The formula for the cell it goes in now, adjusted the way Excel adjusts one that is copied.
+
+        A formula that uses other rows becomes its result if rows_moved, because those
+        rows may hold other tapes now.
+        """
+        if cell == self.cell and not rows_moved:
             return self.text
         outside_quotes = re.sub(r'"[^"]*"', "", self.text)
         own_row = re.search(r"\d+", self.cell).group()
         rows = set(re.findall(r"(?<![A-Za-z0-9_$])\$?[A-Z]{1,3}(\d+)", outside_quotes))
         only_own_row = rows <= {own_row} and "!" not in outside_quotes and not re.search(r"\$\d", outside_quotes)
-        if str(self) and not only_own_row:
-            # The rows it points at may hold other tapes now, so keep the result.
+        if rows_moved and not only_own_row:
+            if self.result is None:
+                print(f"[consolidate] warning: dropped the formula {self.text} from {self.cell}. It uses other rows, "
+                      "and Excel had not saved its result. The backup of the workbook still has it.", flush=True)
             return str(self)
         return Translator(self.text, origin=self.cell).translate_formula(cell)
 
@@ -140,7 +147,7 @@ class PriorEdits:
         return df.map(lambda v: (str(v) or v.text.lstrip("=")) if isinstance(v, TypedFormula) else v)
 
 
-def place_formulas(df: pd.DataFrame) -> pd.DataFrame:
+def place_formulas(df: pd.DataFrame, *, rows_moved: bool = True) -> pd.DataFrame:
     """Turn carried formulas into text for the cells they will be written to. Call this last."""
     out = df.copy()
     for column_number, column in enumerate(out.columns, 1):
@@ -148,7 +155,7 @@ def place_formulas(df: pd.DataFrame) -> pd.DataFrame:
             continue
         letter = get_column_letter(column_number)
         out[column] = [
-            v.text_at(f"{letter}{row}") if isinstance(v, TypedFormula) else v
+            v.text_at(f"{letter}{row}", rows_moved=rows_moved) if isinstance(v, TypedFormula) else v
             for row, v in enumerate(out[column], 2)
         ]
     return out
@@ -224,6 +231,9 @@ def _read_edit_plan(values: Workbook, formulas: Workbook) -> pd.DataFrame:
     for name in columns:
         if name not in header:
             df[name] = ""
+        elif normalize_col_name(name).endswith("_s"):
+            # Excel shows these as times, and every other sheet holds seconds.
+            df[name] = [_seconds(v) if isinstance(v, (datetime.timedelta, datetime.time)) else v for v in df[name]]
     return df
 
 

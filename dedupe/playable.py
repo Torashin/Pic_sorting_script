@@ -122,13 +122,15 @@ class PlayableBasis:
         return PlayableWindow(start, end, interval_complement(dead, start_s=start, end_s=end))
 
 
-def _cached_trim(path: str, timeline: dict) -> tuple[float, float] | None:
+def _cached_trim(store: VideoHashStore, path: str, timeline: dict) -> tuple[float, float] | None:
     """The trim stored with a tape's timeline hashes, unless the file has changed since."""
     trim = timeline.get("trim")
     if not isinstance(trim, (list, tuple)) or len(trim) < 2:
         return None
     if os.path.exists(path) and "mtime" in timeline:
         if abs(float(timeline["mtime"] or 0.0) - os.path.getmtime(path)) > 0.5:
+            return None
+        if store.size_changed(timeline, "size", path):
             return None
     return max(0.0, float(trim[0])), max(0.0, float(trim[1]))
 
@@ -146,7 +148,7 @@ def load_playable_basis(paths: list[str], unreadable: UnreadableTapes) -> Playab
         timeline = entry.get("timeline") if isinstance(entry, dict) else None
         if norm not in wanted or not isinstance(timeline, dict):
             continue
-        trim = _cached_trim(path, timeline)
+        trim = _cached_trim(store, path, timeline)
         if trim is None:
             continue
         basis.trims[norm] = trim
