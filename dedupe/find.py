@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import time
-from pathlib import Path
 from typing import List
 
 import pandas as pd
@@ -43,7 +42,6 @@ from dedupe.settings import (
     AUDIO_STRICT_HAMMING_THRESH,
     AUDIO_STRICT_MIN_OVERLAP_S,
     DEFAULT_REPORT_PATH,
-    EXTS,
     FAISS_THRESHOLD,
     REPORTS_DIR,
     TIMELINE_BIN_S,
@@ -73,6 +71,7 @@ from dedupe.settings import (
     TOP_K,
 )
 from dedupe.timeline_mode import run_timeline
+from dedupe.video_files import collect_video_tasks, file_identities, list_videos_in_folder
 from dedupe.visual_mode import VisualConfig, run_visual
 
 
@@ -160,18 +159,15 @@ def find_video_duplicates(
           f"timeline={'yes' if refine_mode == 'timeline' else 'no'}, "
           f"faiss={'no' if refine_mode in ('anchors','audio','timeline') else 'yes'}")
 
-    from funcs import get_list_of_files  # local import avoids circularity
-
-    tasks = []
+    unreadable: dict[str, str] = {}
+    tasks = collect_video_tasks(directories, unreadable)
     for fid, folder in enumerate(directories):
-        all_files = get_list_of_files(folder)
-        print(f"[find_video_duplicates] Folder {fid}: {folder} -> {len(all_files)} files", flush=True)
-        video_paths = [f for f in all_files
-                       if Path(f).suffix.lower() in EXTS
-                       and '_gsdata_' not in f
-                       and not Path(f).name.startswith("._")]
-        print(f"[find_video_duplicates]   -> {len(video_paths)} video files", flush=True)
-        tasks += [(p, fid) for p in video_paths]
+        count = sum(1 for _path, found_in in tasks if found_in == fid)
+        print(f"[find_video_duplicates] Folder {fid}: {folder} -> {count} video files", flush=True)
+    same_file = file_identities([path for path, _fid in tasks])
+    if self_compare:
+        # Within one pool a second listing of a file would only repeat its pairs.
+        tasks = [(path, fid) for path, fid in tasks if same_file[path] == path]
 
     if not tasks:
         print("No readable videos found.", flush=True)
@@ -182,6 +178,7 @@ def find_video_duplicates(
     focus_a = focus_set(focus_file_a_paths, "file_a", len(directories))
     run = ScanRun(
         tasks=tasks,
+        same_file=same_file,
         self_compare=self_compare,
         # With exactly two folders, folder 0 goes on the A side.
         prefer_folder=0 if len(directories) == 2 else None,
@@ -219,18 +216,10 @@ def list_videos_missing_duplicates(
     Compare two folders and list videos in folder_a that have no match in folder_b.
     Writes a single-column Excel report to reports/ and returns the DataFrame.
     """
-    from funcs import get_list_of_files  # local import avoids circularity
-
     if report_path is None:
         report_path = os.path.join(REPORTS_DIR, "missing_from_folder_b.xlsx")
 
-    all_a = get_list_of_files(folder_a)
-    videos_a = sorted(
-        f for f in all_a
-        if Path(f).suffix.lower() in EXTS
-        and '_gsdata_' not in f
-        and not Path(f).name.startswith("._")
-    )
+    videos_a = list_videos_in_folder(folder_a)
 
     matches_df = find_video_duplicates(
         directories=[folder_a, folder_b],

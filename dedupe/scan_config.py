@@ -16,6 +16,11 @@ class ScanRun:
     report_path: str
     export_report: bool
     open_report: bool
+    # path -> first path listed for the same file on disk
+    same_file: dict[str, str]
+
+    def is_same_file(self, a: str, b: str) -> bool:
+        return self.same_file.get(a, a) == self.same_file.get(b, b)
 
 
 @dataclass

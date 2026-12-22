@@ -44,6 +44,8 @@ def build_pairs(
             a, b = entries[i], entries[j]
             if not run.self_compare and folder_ids[i] == folder_ids[j]:
                 continue
+            if run.is_same_file(paths[i], paths[j]):
+                continue
             if _outside_focus(a, b, 0, run.focus_a):
                 skipped["focus_a"] += 1
                 continue

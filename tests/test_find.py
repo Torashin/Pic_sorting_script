@@ -1,10 +1,15 @@
 """The duplicate scans: pair order, folder listing, unreadable files and reports."""
 
+import os
+import tempfile
 import unittest
+from pathlib import Path
+from unittest.mock import patch
 
-from find_helpers import noise, timed
+from find_helpers import FakeStore, VideoFolders, noise, timed
 
 from dedupe.pair_eval import iter_pair_results
+from dedupe.video_files import file_identities, list_videos
 
 
 class PairOrderTests(unittest.TestCase):
@@ -16,3 +21,39 @@ class PairOrderTests(unittest.TestCase):
         pairs = [(2, 3), (0, 1), (3, 4), (2, 4)]
         results = iter_pair_results("audio", pairs, entries, params, workers=2, chunksize=1)
         self.assertEqual([(r[0], r[1]) for r, _seconds in results], sorted(pairs))
+
+
+class FolderTests(VideoFolders):
+    def test_a_missing_folder_is_an_error_not_an_empty_folder(self):
+        with self.assertRaises(OSError):
+            list_videos(str(self.root / "no_such_folder"))
+
+    def test_an_unreadable_subfolder_is_reported(self):
+        self.video("top/tape_a.mp4")
+        locked = self.video("top/locked/tape_b.mp4").parent
+        real_scandir = os.scandir
+
+        def scandir(path="."):
+            if Path(path) == locked:
+                raise PermissionError(13, "Access is denied", str(path))
+            return real_scandir(path)
+
+        unreadable = {}
+        with patch("os.scandir", scandir):
+            found = list_videos(str(self.root / "top"), unreadable)
+        self.assertEqual([Path(p).name for p in found], ["tape_a.mp4"])
+        self.assertEqual(list(unreadable), [str(locked)])
+
+    def test_overlapping_folders_never_pair_a_file_with_itself(self):
+        self.video("top/sub/tape_a.mp4")
+        store = FakeStore()
+        for mode in ("timeline", "audio", "anchors"):
+            with self.subTest(mode=mode):
+                found = self.scan(store, [self.root / "top", self.root / "top" / "sub"], mode)
+                self.assertEqual(len(found), 0)
+
+    def test_different_files_of_equal_size_and_time_stay_separate(self):
+        paths = [str(self.video(name)) for name in ("x/tape_a.mp4", "x/tape_b.mp4")]
+        for path in paths:
+            os.utime(path, (1_000_000, 1_000_000))
+        self.assertEqual(file_identities(paths), {p: p for p in paths})

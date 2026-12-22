@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import os
 import time
-from pathlib import Path
 
 import pandas as pd
 
@@ -12,7 +11,6 @@ from dedupe.cpu import auto_worker_count
 from dedupe.hash_store import VideoHashStore
 from dedupe.report_files import export_excel, open_excel_file
 from dedupe.settings import (
-    EXTS,
     REPORTS_DIR,
     TIMESTAMP_BURST_ENABLE,
     TIMESTAMP_BURST_MAX_WINDOWS,
@@ -29,6 +27,7 @@ from dedupe.settings import (
 from dedupe.text import format_duration_auto
 from dedupe.timestamp_pipeline import ScanProgress, ScanSettings, TimestampPipeline
 from dedupe.timestamps import timestamp_scan_row_from_data
+from dedupe.video_files import collect_video_tasks
 
 
 def scan_video_timestamps(
@@ -110,18 +109,10 @@ def scan_video_timestamps(
 
 
 def _collect_tasks(directories: list[str]) -> list[tuple[str, int]]:
-    from funcs import get_list_of_files  # local import avoids circularity
-
-    tasks: list[tuple[str, int]] = []
+    tasks = collect_video_tasks(directories)
     for fid, folder in enumerate(directories):
-        all_files = get_list_of_files(folder)
-        print(f"[scan_timestamps] Folder {fid}: {folder} -> {len(all_files)} files", flush=True)
-        video_paths = [f for f in all_files
-                       if Path(f).suffix.lower() in EXTS
-                       and '_gsdata_' not in f
-                       and not Path(f).name.startswith("._")]
-        print(f"[scan_timestamps]   -> {len(video_paths)} video files", flush=True)
-        tasks.extend((p, fid) for p in video_paths)
+        count = sum(1 for _path, found_in in tasks if found_in == fid)
+        print(f"[scan_timestamps] Folder {fid}: {folder} -> {count} video files", flush=True)
     return tasks
 
 

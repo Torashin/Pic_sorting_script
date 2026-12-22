@@ -126,7 +126,7 @@ def _all_pairs(files: list[VisualFile], run: ScanRun) -> set[tuple[int, int]]:
     pairs = set()
     for i in range(len(files)):
         for j in range(i + 1, len(files)):
-            if paths[i] == paths[j]:
+            if run.is_same_file(paths[i], paths[j]):
                 continue
             if not run.self_compare and folder_ids[i] == folder_ids[j]:
                 continue
@@ -160,7 +160,7 @@ def _faiss_pairs(files: list[VisualFile], run: ScanRun, cfg: VisualConfig):
             if i == j:
                 continue
             distances[(i, j)] = float(dist)
-            if paths[i] == paths[j] or dist > cfg.faiss_threshold:
+            if run.is_same_file(paths[i], paths[j]) or dist > cfg.faiss_threshold:
                 continue
             if not run.self_compare and folder_ids[i] == folder_ids[j]:
                 continue
