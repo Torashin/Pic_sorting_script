@@ -5,11 +5,10 @@ from __future__ import annotations
 from pathlib import Path
 
 import openpyxl
-import PySimpleGUI as sg
 
-from dedupe.report_files import backup_reports
 from dedupe.workbook_state import EDIT_PLAN_SHEET_COLUMNS
 from workflow.cells import safe_text
+from workflow.save import save_workbook
 
 WORKBOOK_USER_EDIT_HEADERS = {"notes", "proposed_new_name", "proposed_output_name"}
 WORKBOOK_PATH_HEADERS = {"file_path", "source_file_path"}
@@ -36,30 +35,6 @@ def _replace_list_member(text: str, old_name: str, new_name: str) -> str:
             parts[i] = new_name
             changed = True
     return "; ".join(parts) if changed else text
-
-
-def _save_workbook(path: Path, wb: openpyxl.Workbook, *, backup_label: str) -> None:
-    prewrite_backup_done = False
-    refresh_backup_before_retry = False
-    while True:
-        try:
-            if not prewrite_backup_done and path.exists():
-                backup_reports([str(path)], label=backup_label)
-                prewrite_backup_done = True
-            if refresh_backup_before_retry and path.exists():
-                backup_reports([str(path)], label="retry")
-                refresh_backup_before_retry = False
-            wb.save(path)
-            return
-        except PermissionError:
-            choice = sg.popup_yes_no(
-                f"Can't write to file:\n{path}\n\nIt might be open in Excel.\n\nRetry?",
-                title="Workflow Save Failed",
-                keep_on_top=True,
-            )
-            if choice != "Yes":
-                raise PermissionError(f"Can't write workbook {path}. It may be open in Excel.")
-            refresh_backup_before_retry = True
 
 
 def _result_row(wb, result: dict[str, object]):
@@ -118,7 +93,7 @@ def update_after_renames(workbook_path: str, results: list[dict[str, object]]) -
                 if new_value != value:
                     cell.value = new_value
 
-    _save_workbook(Path(workbook_path), wb, backup_label="workflow")
+    save_workbook(Path(workbook_path), wb)
 
 
 def mark_done(workbook_path: str, results: list[dict[str, object]], status: str) -> None:
@@ -131,7 +106,7 @@ def mark_done(workbook_path: str, results: list[dict[str, object]], status: str)
         found = _result_row(wb, row)
         if found:
             _set_cell(*found, "execution_status", "done")
-    _save_workbook(Path(workbook_path), wb, backup_label="workflow")
+    save_workbook(Path(workbook_path), wb)
 
 
 def ensure_edit_plan_sheet(workbook_path: str) -> None:
@@ -158,4 +133,4 @@ def ensure_edit_plan_sheet(workbook_path: str) -> None:
     for row_idx, values in enumerate(rows, start=2):
         for col_idx, value in enumerate(values, start=1):
             ws.cell(row=row_idx, column=col_idx).value = value
-    _save_workbook(Path(workbook_path), wb, backup_label="workflow")
+    save_workbook(Path(workbook_path), wb)
