@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 from test_workflow_support import WorkflowCase, make_clip, needs_ffmpeg
+from workflow.media import ffprobe_stream_signatures
 
 
 def statuses(payload, kind):
@@ -96,6 +97,18 @@ class RowReadingTests(WorkflowCase):
         ])
         _, payload, _ = self.run_workflow(mode="remux", apply=False)
         self.assertEqual(statuses(payload, "remux"), ["invalid_row"] * 3 + ["planned"])
+
+
+@needs_ffmpeg
+class OutputTests(WorkflowCase):
+    def test_a_joined_edit_keeps_every_audio_track(self):
+        source = make_clip(self.root / "tape.mp4", audio=2)
+        row = {"execution_status": "run", "output_name": "joined", "source_file_path": source}
+        self.workbook(Edit_Plan=[{**row, "segment_start_s": 0, "segment_end_s": 1},
+                                 {**row, "segment_start_s": 2, "segment_end_s": 3}])
+        self.run_workflow(mode="edit")
+        kinds = [s["codec_type"] for s in ffprobe_stream_signatures(str(self.out / "joined.mkv"))]
+        self.assertEqual(kinds, ["video", "audio", "audio"])
 
 
 def save_as_excel_would(path, cell, text):

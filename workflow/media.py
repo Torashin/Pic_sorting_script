@@ -336,6 +336,8 @@ def concat_clips_lossless(
             "0",
             "-i",
             str(list_path),
+            "-map",
+            "0",
             "-c",
             "copy",
             output_path,
