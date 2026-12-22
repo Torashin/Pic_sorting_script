@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import tempfile
 from dataclasses import asdict
 from pathlib import Path
@@ -30,13 +31,14 @@ def _open_hash_store(cache_path: str | None) -> VideoHashStore:
 
 def execute_rename_actions(
     actions: list[RenameAction],
+    results: list[dict[str, object]],
     *,
     cache_path: str | None,
     apply_changes: bool,
     overwrite: bool,
-) -> list[dict[str, object]]:
+) -> None:
+    """Append one result per action, so the caller keeps them if the run is interrupted."""
     vhs = _open_hash_store(cache_path)
-    results: list[dict[str, object]] = []
     for action in actions:
         status = "planned"
         message = ""
@@ -52,13 +54,10 @@ def execute_rename_actions(
             status = "target_exists"
             message = "target already exists"
         elif apply_changes:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            if target.exists():
-                raise FileExistsError(f"Refusing to overwrite existing rename target: {target}")
-            source.rename(target)
-            moved = vhs.rename_path_key(str(source), str(target), overwrite_existing=False)
-            status = "renamed"
-            message = "cache entry moved" if moved else "no cache entry to move"
+            try:
+                status, message = _rename(vhs, source, target)
+            except OSError as exc:
+                status, message = "error", str(exc)
         results.append({
             "sheet": action.sheet_name,
             "row": action.row_index,
@@ -69,10 +68,37 @@ def execute_rename_actions(
         })
     if apply_changes:
         vhs.save_if_dirty()
-    return results
 
 
-def _cut(action: RemuxAction, output_path: str, *, overwrite: bool) -> KeyframeAlignedClip:
+def _rename(vhs: VideoHashStore, source: Path, target: Path) -> tuple[str, str]:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if target.exists():
+        raise FileExistsError(f"Refusing to overwrite existing rename target: {target}")
+    source.rename(target)
+    try:
+        moved = vhs.rename_path_key(str(source), str(target), overwrite_existing=False)
+    except KeyError as exc:
+        return "renamed", f"cache entry not moved: {exc}"
+    return "renamed", "cache entry moved" if moved else "no cache entry to move"
+
+
+def _partial_path(target: Path) -> Path:
+    # ffmpeg picks the container from the extension, so it has to stay last.
+    return target.with_name(f"{target.stem}.partial{target.suffix}")
+
+
+def _write_whole(target: Path, build) -> None:
+    """Call build(path) and give the file its real name only once it is complete."""
+    target.parent.mkdir(parents=True, exist_ok=True)
+    partial = _partial_path(target)
+    try:
+        build(partial)
+        os.replace(partial, target)
+    finally:
+        partial.unlink(missing_ok=True)
+
+
+def _cut(action: RemuxAction, output_path: str) -> KeyframeAlignedClip:
     return remux_clip_lossless(
         action.source_path,
         output_path,
@@ -80,7 +106,7 @@ def _cut(action: RemuxAction, output_path: str, *, overwrite: bool) -> KeyframeA
         end_s=action.end_s,
         start_keyframe_mode=action.start_keyframe_mode,
         end_keyframe_mode=action.end_keyframe_mode,
-        overwrite=overwrite,
+        overwrite=True,
     )
 
 
@@ -105,16 +131,17 @@ def _segment_result(
 
 def execute_remux_actions(
     actions: list[RemuxAction],
+    results: list[dict[str, object]],
     *,
     apply_changes: bool,
     overwrite: bool,
-) -> list[dict[str, object]]:
-    results: list[dict[str, object]] = []
+) -> None:
     for action in actions:
         target = Path(action.output_path)
         status = "planned"
         message = ""
         aligned: KeyframeAlignedClip | None = None
+        cuts: list[KeyframeAlignedClip] = []
         if not Path(action.source_path).exists():
             status = "missing_source"
             message = "source file does not exist"
@@ -122,10 +149,13 @@ def execute_remux_actions(
             status = "target_exists"
             message = "target already exists"
         elif apply_changes:
-            aligned = _cut(action, str(target), overwrite=overwrite)
-            status = "remuxed"
+            try:
+                _write_whole(target, lambda path: cuts.append(_cut(action, str(path))))
+                aligned = cuts[0]
+                status = "remuxed"
+            except Exception as exc:
+                status, message = "error", str(exc)
         results.append(_segment_result(action, status, message, aligned))
-    return results
 
 
 def _signature_mismatch(source_paths: list[str]) -> str:
@@ -137,29 +167,28 @@ def _signature_mismatch(source_paths: list[str]) -> str:
     return "stream signatures differ: " + " | ".join(parts)
 
 
-def _build_edit(parts: list[EditAction], target: Path, *, overwrite: bool, aligned: list[KeyframeAlignedClip]) -> None:
-    target.parent.mkdir(parents=True, exist_ok=True)
+def _build_edit(parts: list[EditAction], target: Path, aligned: list[KeyframeAlignedClip]) -> None:
     with tempfile.TemporaryDirectory(prefix="video_edit_parts_") as tmp_dir:
         cut_paths: list[str] = []
         for idx, action in enumerate(parts, start=1):
             part_path = str(Path(tmp_dir) / f"part_{idx:03d}.mkv")
-            aligned.append(_cut(action, part_path, overwrite=True))
+            aligned.append(_cut(action, part_path))
             cut_paths.append(part_path)
         if len(cut_paths) == 1:
             if target.exists():
                 raise FileExistsError(f"Refusing to overwrite existing edit target: {target}")
-            Path(cut_paths[0]).replace(target)
+            _write_whole(target, lambda path: shutil.move(cut_paths[0], path))
         else:
-            concat_clips_lossless(cut_paths, str(target), overwrite=overwrite)
+            _write_whole(target, lambda path: concat_clips_lossless(cut_paths, str(path)))
 
 
 def execute_edit_actions(
     actions: list[EditAction],
+    results: list[dict[str, object]],
     *,
     apply_changes: bool,
     overwrite: bool,
-) -> list[dict[str, object]]:
-    results: list[dict[str, object]] = []
+) -> None:
     grouped: dict[tuple[str, str], list[EditAction]] = {}
     for action in actions:
         grouped.setdefault((action.output_path, action.edit_group), []).append(action)
@@ -185,7 +214,7 @@ def execute_edit_actions(
                 if message:
                     status = "codec_mismatch"
                 elif apply_changes:
-                    _build_edit(parts, target, overwrite=overwrite, aligned=aligned)
+                    _build_edit(parts, target, aligned)
                     status = "edited"
                     message = f"built from {len(parts)} part(s)"
             except Exception as exc:
@@ -196,4 +225,3 @@ def execute_edit_actions(
             result = _segment_result(action, status, message, aligned[idx] if idx < len(aligned) else None)
             results.append({**result, "edit_group": action.edit_group,
                             "source_path": action.source_path, "output_path": action.output_path})
-    return results
