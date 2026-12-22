@@ -7,6 +7,7 @@ import errno
 import os
 import pathlib
 import shutil
+import stat
 import uuid
 
 from photos.duplicates import are_duplicates
@@ -79,6 +80,28 @@ def publish(source, target, move):
     return move
 
 
+def make_writable(path):
+    """Clear the read-only flag. Returns the old mode, or None if nothing had to change."""
+    mode = os.stat(path).st_mode
+    if mode & stat.S_IWRITE:
+        return None
+    os.chmod(path, mode | stat.S_IWRITE)
+    return mode
+
+
+def set_dates(fileobj, creation_date):
+    path = fileobj.new_abs_path
+    # Protected camera files are read-only, and ExifTool cannot change those.
+    old_mode = make_writable(path)
+    try:
+        set_creation_date(path, creation_date)
+        if fileobj.update_meta_date:
+            update_file_meta_date(fileobj)
+    finally:
+        if old_mode is not None:
+            os.chmod(path, old_mode)
+
+
 def place_file(fileobj, filemanager, move, duplicate_check=True):
     """Copy or move a file to its new path, numbering it if the name is taken."""
     desired_basename = fileobj.new_basename
@@ -107,10 +130,16 @@ def place_file(fileobj, filemanager, move, duplicate_check=True):
                 fileobj.new_basename = f'{desired_basename} ({n})'
                 n += 1
 
-        set_creation_date(fileobj.new_abs_path, creation_date)
-        if fileobj.update_meta_date:
-            update_file_meta_date(fileobj)
+        try:
+            set_dates(fileobj, creation_date)
+        except Exception:
+            # The original of a move to another drive is still there. A copy left here would become a duplicate.
+            if remove_source:
+                make_writable(fileobj.new_abs_path)
+                os.remove(fileobj.new_abs_path)
+            raise
         # Last, so that a failure above leaves the original where it was.
         if remove_source:
+            make_writable(fileobj.abs_path)
             os.remove(fileobj.abs_path)
     return fileobj.new_abs_path

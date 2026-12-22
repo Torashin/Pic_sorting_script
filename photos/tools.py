@@ -9,6 +9,7 @@ import re
 import time
 
 from PIL import Image
+from pillow_heif import register_heif_opener
 
 from photos.dates import daysbetween
 from photos.duplicates import IMG_META_TAGS, VID_META_TAGS, compare_exif
@@ -17,6 +18,10 @@ from photos.files import get_list_of_files, place_file, update_file_meta_date
 # edit_metadata is imported to be run by hand from here.
 from photos.metadata import edit_metadata, get_media_type, get_metadata, set_creation_date  # noqa: F401
 from photos.sorting import SortOptions, bulkprocess
+
+# Lets Image.open read HEIC photos.
+register_heif_opener()
+
 
 def run_on_files(function, paths, threads, *args):
     """Run function(path, *args) on every path. Returns the failures as (path, error)."""
@@ -187,7 +192,7 @@ def change_extension_case(folder_path, case='l'):
 
 def mirror_cdate_to_video_file(dest_file, source_dir, dest_dir, filemanager):
     dest_fileobj = filemanager.get_file(dest_file, dest_dir, is_in_dest=True)
-    if dest_fileobj.media_type != 'video':
+    if get_media_type(dest_file) != 'video':
         return
     source_file = os.path.join(source_dir, dest_fileobj.rel_path)
     if not os.path.exists(source_file):

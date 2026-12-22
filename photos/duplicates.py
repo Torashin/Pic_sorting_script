@@ -34,6 +34,10 @@ VID_META_TAGS = [
 ]
 
 
+# The tags that "Update metadata date" writes.
+CHOSEN_DATE_TAGS = ('EXIF:DateTimeOriginal', 'QuickTime:CreateDate', 'QuickTime:MediaCreateDate')
+
+
 def is_numeric(input_str):
     try:
         float(input_str)
@@ -78,12 +82,15 @@ def compare_exif(fileobj1, fileobj2, filetype):
         if value1 != value2:
             if (key == 'EXIF:ExifImageWidth' or key == 'EXIF:ExifImageHeight') and metadata1.get('EXIF:Orientation') != metadata2.get('EXIF:Orientation'):
                 pass
-            elif key == 'EXIF:DateTimeOriginal':
+            elif key in CHOSEN_DATE_TAGS:
                 # A date chosen for one file may stand in for the other's capture time.
                 chosen = ((fileobj1, value2), (fileobj2, value1))
-                if abs(secondsbetween(value1, value2)) > 1 and not any(
-                        f.decided_date and f.decided_date.replace("-", ":") == other for f, other in chosen):
-                    return 'different'
+                if not any(f.decided_date and f.decided_date.replace("-", ":") == other for f, other in chosen):
+                    try:
+                        if abs(secondsbetween(value1, value2)) > 1:
+                            return 'different'
+                    except ValueError:  # such as 0000:00:00 00:00:00
+                        return 'different'
             else:
                 return 'different'
     if len(missing_keys) == len(meta_tags):
@@ -92,34 +99,19 @@ def compare_exif(fileobj1, fileobj2, filetype):
     return 'same'
 
 
-def imgcomp(fileobj1, fileobj2):
-    try:
-        similarity = 1.0 - (fileobj1.image_hash - fileobj2.image_hash) / len(fileobj1.image_hash.hash) ** 2
-        #print(f"Similarity between the images: {similarity:.1%}")
-        return similarity
-    except:
-        return 0
-
-
-def are_hash_duplicates(fileobj1, fileobj2, SIMILARITY_THRESHOLD=0.99):
-    if not fileobj1.image_hash or not fileobj2.image_hash:
-        print(f"Skipping hash compare because one or both files lacked a hash: {fileobj1.abs_path}, {fileobj2.abs_path}")
-        return False
-    if imgcomp(fileobj1, fileobj2) >= SIMILARITY_THRESHOLD:
-        return True
-    else:
-        return False
-
-
 def are_duplicates(path1, path2, filemanager):
-    """Matching metadata is not enough: the pictures or the bytes must match as well."""
+    """
+    The bytes match, or both the metadata and the picture or video data do. Looking alike is
+    not enough: burst shots, edits and smaller copies do that.
+    """
     media_type = get_media_type(path1)
     if not media_type:
         return False
     if filecmp.cmp(path1, path2, shallow=False):
         return True
-    fileobj1 = filemanager.get_file(path1)
-    fileobj2 = filemanager.get_file(path2)
-    if exiftool_supported and compare_exif(fileobj1, fileobj2, media_type) not in ('same', 'all missing'):
+    if not exiftool_supported:
         return False
-    return are_hash_duplicates(fileobj1, fileobj2)
+    fileobj1, fileobj2 = filemanager.get_file(path1), filemanager.get_file(path2)
+    if compare_exif(fileobj1, fileobj2, media_type) not in ('same', 'all missing'):
+        return False
+    return fileobj1.data_hash is not None and fileobj1.data_hash == fileobj2.data_hash

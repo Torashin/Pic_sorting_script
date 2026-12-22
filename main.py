@@ -19,6 +19,7 @@
 import PySimpleGUI as sg
 from photos.sorting import SortOptions, bulkprocess
 import os
+import sys
 import threading
 
 
@@ -188,6 +189,9 @@ class PicSortingScriptGUI:
 
 # Instantiate and run the GUI
 if __name__ == '__main__':
+    # With output sent to a file, printing a name outside the Windows code page would stop that photo.
+    if sys.stdout:
+        sys.stdout.reconfigure(errors='replace')
     gui = PicSortingScriptGUI()
     gui.run()
 

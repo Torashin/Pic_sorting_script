@@ -1,7 +1,9 @@
 """Copying and moving must never lose or damage a photo."""
 
+import errno
 import os
 import shutil
+import stat
 import time
 import unittest
 from unittest import mock
@@ -21,10 +23,20 @@ def stub_exiftool(test):
     for target, replacement in (
         ("photos.fileinfo.get_metadata", lambda path: [{"EXIF:DateTimeOriginal": TAKEN}]),
         ("photos.files.set_creation_date", lambda path, date: None),
+        ("photos.fileinfo.get_data_hash", lambda path: None),
     ):
         patcher = mock.patch(target, replacement)
         patcher.start()
         test.addCleanup(patcher.stop)
+
+
+def rename_only_within(folder, error):
+    """Renames work inside folder, and fail for files from anywhere else."""
+    def rename(source, target):
+        if not str(source).startswith(str(folder)):
+            raise error
+        os.rename(source, target)
+    return rename
 
 
 def after_a_pause(look_up):
@@ -85,6 +97,31 @@ class PlacingTest(TempFolderTest):
         for move in (False, True):
             bulkprocess(str(self.source), str(self.source), SortOptions(movefiles=move))
             self.assertEqual(names(self.source), ["2024-02/IMG_4.jpg"])
+
+    def test_failed_move_to_another_drive_leaves_only_the_original(self):
+        stub_exiftool(self)
+        photo = make_photo(self.source / "IMG_7.jpg", modified=SAVED)
+        os.chmod(photo, stat.S_IREAD)
+        other_drive = OSError(errno.EXDEV, "another drive")
+        failing = mock.patch("photos.files.set_creation_date", side_effect=RuntimeError("cannot set the date"))
+        with mock.patch("photos.files.rename_no_replace", rename_only_within(self.dest, other_drive)):
+            with failing:
+                bulkprocess(str(self.source), str(self.dest), SortOptions(movefiles=True))
+            self.assertEqual((names(self.source), names(self.dest)), (["IMG_7.jpg"], []))
+            bulkprocess(str(self.source), str(self.dest), SortOptions(movefiles=True))
+        self.assertEqual((names(self.source), names(self.dest)), ([], ["2024-02/IMG_7.jpg"]))
+        os.chmod(self.dest / "2024-02" / "IMG_7.jpg", stat.S_IWRITE)
+
+    @unittest.skipUnless(os.name == "nt", "Uses the bundled Windows ExifTool")
+    def test_read_only_photo_gets_its_date_and_stays_read_only(self):
+        photo = make_photo(self.source / "IMG_8.jpg", taken=TAKEN, modified=SAVED)
+        os.chmod(photo, stat.S_IREAD)
+        bulkprocess(str(self.source), str(self.dest))
+        placed = self.dest / "2024-02" / "IMG_8.jpg"
+        self.assertNotIn("Error", self.output.getvalue())
+        self.assertFalse(placed.stat().st_mode & stat.S_IWRITE)
+        os.chmod(photo, stat.S_IWRITE)
+        os.chmod(placed, stat.S_IWRITE)
 
     @unittest.skipUnless(os.name == "nt", "Uses the bundled Windows ExifTool")
     def test_move_can_update_the_metadata_date(self):

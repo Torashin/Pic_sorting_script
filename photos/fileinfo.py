@@ -1,22 +1,15 @@
 # Copyright (C) 2024 Torashin
 # SPDX-License-Identifier: GPL-3.0-or-later
 
-"""What is known about one file: paths, dates, camera and image hash."""
+"""What is known about one file: paths, dates, and camera."""
 
+import functools
 import os
 import threading
 import time
 
-import filetype
-import imagehash
-from PIL import Image
-from pillow_heif import register_heif_opener
-
 from photos.dates import analyse_date, parentdirname
-from photos.metadata import get_metadata
-
-# Lets image_hash read HEIC photos.
-register_heif_opener()
+from photos.metadata import get_data_hash, get_metadata
 
 
 class FileObject:
@@ -37,7 +30,6 @@ class FileObject:
         self.extension = extension.lower()
         self._rel_path = None
         self._rel_dir = None
-        self._media_type = None
         self._creation_date = None
         self.updated_creation_date = None
         self._modified_date = None
@@ -46,10 +38,8 @@ class FileObject:
         self._meta_date = None
         self._camera_model = None
         self._metadata = None
-        self._image_hash = None
         self.decided_date = None
         self.new_basename = None
-        self.new_filename = None
         self.new_rel_dir = None
         self.problem_path = '/'
         self.update_meta_date = False
@@ -72,17 +62,6 @@ class FileObject:
         if self._rel_dir is None:
             self._rel_dir = os.path.relpath(self.abs_dir, self.base_dir)
         return self._rel_dir
-
-    @property
-    def media_type(self):
-        if self._media_type is None:
-            kind = filetype.guess(self.abs_path)
-            if kind is None:
-                self._media_type = None
-            else:
-                mime = kind.mime
-                self._media_type = mime.split('/')[0]
-        return self._media_type
 
     @property
     def creation_date(self):
@@ -195,17 +174,9 @@ class FileObject:
         else:
             return str(self.dest_dir + self.problem_path + self.new_rel_dir + self.new_basename + self.extension)
 
-    @property
-    def image_hash(self):
-        if not self._image_hash:
-            try:
-                with Image.open(self.abs_path) as img:  # Open the image file
-                    # 16x16, because an 8x8 hash is the same for two shots of a burst.
-                    self._image_hash = imagehash.phash(img, hash_size=16)
-            except Exception as e:
-                print(f"Error processing image hash for {self.abs_path}: {e}")
-                self._image_hash = None  # Handle errors gracefully
-        return self._image_hash
+    @functools.cached_property
+    def data_hash(self):
+        return get_data_hash(self.abs_path)
 
 
 class FileManager:

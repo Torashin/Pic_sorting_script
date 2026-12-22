@@ -100,9 +100,9 @@ def processfile(abs_path, source_dir, dest_dir, options, manager, gui_obj=None):
         else:
             fileobj.new_basename = fileobj.basename
 
-    finalfilepath = place_file(fileobj, manager, options.movefiles)
+    place_file(fileobj, manager, options.movefiles)
 
-    if gui_obj and finalfilepath:
+    if gui_obj:
         with gui_obj.files_processed_lock:
             gui_obj.files_processed += 1
 
@@ -124,9 +124,9 @@ def bulkprocess(source_dir, dest, options=SortOptions(), gui_obj=None):
         try:
             return processfile(abs_path, source_dir, dest, options, filemanager, gui_obj)
         except Exception as e:
-            print(f"Error processing file {abs_path}: {e}")
             with failed_lock:
                 failed_items.append((abs_path, str(e)))
+            print(f"Error processing file {abs_path}: {e}")
             if gui_obj:
                 with gui_obj.files_processed_lock:
                     gui_obj.files_processed += 1
