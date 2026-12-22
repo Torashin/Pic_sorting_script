@@ -15,6 +15,13 @@ class RunTest(TempFolderTest):
         bulkprocess(str(self.source), str(self.dest))
         self.assertEqual(names(self.dest), ["2024-02/a.jpg", "Couldn't Sort/a.jpg"])
 
+    def test_unsupported_files_keep_their_name_and_folder(self):
+        (self.source / "Trip").mkdir()
+        (self.source / "notes.txt").write_text("a")
+        (self.source / "Trip" / "notes.txt").write_text("b")
+        bulkprocess(str(self.source), str(self.dest))
+        self.assertEqual(names(self.dest), ["Unsupported/Trip/notes.txt", "Unsupported/notes.txt"])
+
 
 if __name__ == "__main__":
     unittest.main()

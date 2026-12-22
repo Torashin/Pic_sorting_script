@@ -66,7 +66,7 @@ def processfile(abs_path, source_dir, dest_dir, options, manager, gui_obj=None):
         print(f"{abs_path} has an unsupported extension; placing in /Unsupported/")
         fileobj.problem_path = '/Unsupported/'
         fileobj.new_basename = fileobj.basename
-        fileobj.new_rel_dir = fileobj.rel_dir
+        fileobj.new_rel_dir = fileobj.rel_dir + '/'
         place_file(fileobj, manager, options.movefiles)
         if gui_obj:
             with gui_obj.files_processed_lock:
