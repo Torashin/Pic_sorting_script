@@ -22,40 +22,43 @@ import re
 import time
 
 from PIL import Image
-from pillow_heif import register_heif_opener
 
 from photos.dates import daysbetween
 from photos.duplicates import IMG_META_TAGS, VID_META_TAGS, compare_exif
 from photos.fileinfo import FileManager
 from photos.files import get_list_of_files, place_file, update_file_meta_date
-from photos.metadata import edit_metadata, get_media_type, get_metadata, set_creation_date  # noqa: F401 - edit_metadata is run by hand from here
+# edit_metadata is imported to be run by hand from here.
+from photos.metadata import edit_metadata, get_media_type, get_metadata, set_creation_date  # noqa: F401
 from photos.sorting import SortOptions, bulkprocess
+
+def run_on_files(function, paths, threads, *args):
+    """Run function(path, *args) on every path. Returns the failures as (path, error)."""
+    t0 = time.time()
+    failed = []
+    with concurrent.futures.ThreadPoolExecutor(threads) as executor:
+        futures = {executor.submit(function, path, *args): path for path in paths}
+        for future in concurrent.futures.as_completed(futures):
+            try:
+                future.result()
+            except Exception as e:
+                failed.append((futures[future], str(e)))
+    print(f'\nFinished in {round(time.time() - t0)} seconds with {len(failed)} failures')
+    for path, error in failed:
+        print(f'  {path}: {error}')
+    return failed
+
 
 def fixcreationdate(path, source_dir, filemanager):
     print ('Processing ' + path)
-    try:
-        fileobj = filemanager.get_file(path, source_dir)
-        if daysbetween(fileobj.creation_date, fileobj.modified_date) < 0:
-            print ('Fixing creation date from ' + fileobj.creation_date + ' to ' + fileobj.modified_date)
-            fileobj.updated_creation_date = fileobj.modified_date
-            set_creation_date(fileobj.abs_path, fileobj.updated_creation_date)
-    except Exception as e:
-        raise RuntimeError(f'Fixcreationdate failed with error: {str(e)}')
+    fileobj = filemanager.get_file(path, source_dir)
+    if daysbetween(fileobj.creation_date, fileobj.modified_date) < 0:
+        print ('Fixing creation date from ' + fileobj.creation_date + ' to ' + fileobj.modified_date)
+        fileobj.updated_creation_date = fileobj.modified_date
+        set_creation_date(fileobj.abs_path, fileobj.updated_creation_date)
 
 
-def bulkfixcreationdates(dir):
-    t0 = time.time()
-    print ('\nGetting list of files in ' + dir + '...')
-    listoffiles = get_list_of_files(dir)
-    filemanager = FileManager()
-    print ('\nGot list of files')
-    # n_threads = len(listoffiles)
-    with concurrent.futures.ThreadPoolExecutor(48) as executor:
-        _ = [executor.submit(fixcreationdate, path, dir, filemanager) for path in listoffiles]
-    t1 = time.time()
-    totaltime = t1 -t0
-    totaltime = round(totaltime)
-    print ('\nFinished in ' + str(totaltime) + ' seconds')
+def bulkfixcreationdates(directory):
+    return run_on_files(fixcreationdate, get_list_of_files(directory), 48, directory, FileManager())
 
 
 def find_similar_fnames(input_path):
@@ -86,18 +89,13 @@ def generate_unique_filename(base_filename, existing_filenames):
 
 
 def convert_heic_to_jpeg(orig_file_path, jpeg_path, filemanager, quality=90):
-    register_heif_opener()
-    try:
-        dir = os.path.split(orig_file_path)[0]
-        origfileobj = filemanager.get_file(orig_file_path, dir)
-        with Image.open(orig_file_path) as img:  # Open the image file
-            icc_profile = img.info.get('icc_profile')
-            exif_data = img.getexif()
-            # Save the image with appropriate parameters
-            img.save(jpeg_path, format='JPEG', quality=quality, icc_profile=icc_profile, exif=exif_data)
-        set_creation_date(jpeg_path, origfileobj.creation_date)
-    except Exception as e:
-        raise RuntimeError(f'Conversion failed with error: {str(e)}')
+    origfileobj = filemanager.get_file(orig_file_path, os.path.dirname(orig_file_path))
+    with Image.open(orig_file_path) as img:  # Open the image file
+        icc_profile = img.info.get('icc_profile')
+        exif_data = img.getexif()
+        # Save the image with appropriate parameters
+        img.save(jpeg_path, format='JPEG', quality=quality, icc_profile=icc_profile, exif=exif_data)
+    set_creation_date(jpeg_path, origfileobj.creation_date)
 
 
 def check_for_matching_jpeg(heic_path, existing_jpeg_names, filemanager):    #check if jpeg with the same name and metadata exits
@@ -134,20 +132,8 @@ def smart_heic_to_jpeg(heic_path, source_dir, filemanager, QUALITY=90):
 
 
 def bulk_convert_heic(dir_path, QUALITY=90):
-    t0 = time.time()
-    file_list = []
-    for root, dirs, files in os.walk(dir_path):
-        files = [f for f in files if f.lower().endswith('.heic')]
-        for file_name in files:
-            file_path = os.path.join(root, file_name)
-            file_list.append(file_path)
-    filemanager = FileManager()
-    with concurrent.futures.ThreadPoolExecutor(12) as executor:
-        _ = [executor.submit(smart_heic_to_jpeg, abs_path, dir_path, filemanager, QUALITY) for abs_path in file_list]
-    t1 = time.time()
-    totaltime = t1 - t0
-    totaltime = round(totaltime)
-    print('\nFinished in ' + str(totaltime) + ' seconds')
+    paths = [path for path in get_list_of_files(dir_path) if path.lower().endswith('.heic')]
+    return run_on_files(smart_heic_to_jpeg, paths, 12, dir_path, FileManager(), QUALITY)
 
 
 def copy_to_date_dir_format(source_dir, destination):
@@ -191,15 +177,7 @@ def sort_by_exif_quality(abs_path, source_dir, dest_dir, filemanager):
 
 
 def bulkprocess_sort_by_exif_quality(source_dir, dest):
-    t0 = time.time()
-    listoffiles = get_list_of_files(source_dir)
-    filemanager = FileManager()
-    with concurrent.futures.ThreadPoolExecutor(16) as executor:
-        _ = [executor.submit(sort_by_exif_quality, abs_path, source_dir, dest, filemanager) for abs_path in listoffiles]
-    t1 = time.time()
-    totaltime = t1-t0
-    totaltime = round(totaltime)
-    print ('\nFinished in ' + str(totaltime) + ' seconds')
+    return run_on_files(sort_by_exif_quality, get_list_of_files(source_dir), 16, source_dir, dest, FileManager())
 
 
 def change_extension_case(folder_path, case='l'):
@@ -220,18 +198,21 @@ def change_extension_case(folder_path, case='l'):
                 os.rename(os.path.join(root, file_name), os.path.join(root, new_file_name))
 
 
+def mirror_cdate_to_video_file(dest_file, source_dir, dest_dir, filemanager):
+    dest_fileobj = filemanager.get_file(dest_file, dest_dir, is_in_dest=True)
+    if dest_fileobj.media_type != 'video':
+        return
+    source_file = os.path.join(source_dir, dest_fileobj.rel_path)
+    if not os.path.exists(source_file):
+        print(f"File {dest_fileobj.rel_path} does not exist in source directory.")
+        return
+    source_fileobj = filemanager.get_file(source_file, source_dir)
+    set_creation_date(dest_file, source_fileobj.creation_date)
+    dest_fileobj.decided_date = source_fileobj.creation_date
+    update_file_meta_date(dest_fileobj)
+
+
 def mirror_cdate_to_video_files(source_dir, dest_dir, folder_depth=1):
     # Written to batch copy file creation metadata to the new optimised versions of video files
-    filemanager = FileManager()
-    dest_files = get_list_of_files(dest_dir, folder_depth)
-    for dest_file in dest_files:
-        dest_fileobj = filemanager.get_file(dest_file, dest_dir, is_in_dest=True)
-        if dest_fileobj.media_type == 'video':
-            source_file = os.path.join(source_dir, dest_fileobj.rel_path)
-            if os.path.exists(source_file):
-                source_fileobj = filemanager.get_file(source_file, source_dir)
-                set_creation_date(dest_file, source_fileobj.creation_date)
-                dest_fileobj.decided_date = source_fileobj.creation_date
-                update_file_meta_date(dest_fileobj)
-        else:
-            print(f"File {dest_fileobj.rel_path} does not exist in source directory.")
+    return run_on_files(mirror_cdate_to_video_file, get_list_of_files(dest_dir, folder_depth), 1,
+                        source_dir, dest_dir, FileManager())
