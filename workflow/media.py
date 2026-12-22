@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import bisect
 import json
-import math
 import os
 import subprocess
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
+from typing import NamedTuple
 
 @dataclass(frozen=True)
 class KeyframeAlignedClip:
@@ -18,6 +19,7 @@ class KeyframeAlignedClip:
     remux_end_s: float
     padded_head_s: float
     padded_tail_s: float
+    seek_s: float | None = None
 
 
 def _run_subprocess(cmd: list[str]) -> subprocess.CompletedProcess:
@@ -132,49 +134,76 @@ def stream_signature_summary(signatures: list[dict[str, object]]) -> str:
     return "; ".join(parts)
 
 
-def get_video_keyframes(path: str) -> list[float]:
+def ffprobe_start_time_seconds(path: str) -> float:
+    """The timestamp of the file's first packet. ffmpeg's -ss and -to count from it."""
     proc = _run_subprocess(
-        [
-            "ffprobe",
-            "-hide_banner",
-            "-v",
-            "error",
-            "-select_streams",
-            "v:0",
-            "-skip_frame",
-            "nokey",
-            "-show_frames",
-            "-show_entries",
-            "frame=best_effort_timestamp_time,pkt_dts_time,pkt_pts_time",
-            "-of",
-            "json",
-            path,
-        ]
+        ["ffprobe", "-hide_banner", "-v", "error", "-show_entries", "format=start_time",
+         "-of", "default=noprint_wrappers=1:nokey=1", path]
     )
     if proc.returncode != 0:
-        raise RuntimeError(f"ffprobe keyframes failed for {path}:\n{proc.stderr}")
-    try:
-        data = json.loads(proc.stdout or "{}")
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(f"Could not decode ffprobe keyframes for {path}") from exc
-    out: list[float] = []
-    for frame in data.get("frames", []):
-        if not isinstance(frame, dict):
+        raise RuntimeError(f"ffprobe start time failed for {path}:\n{proc.stderr}")
+    text = proc.stdout.strip()
+    return 0.0 if text in ("", "N/A") else float(text)
+
+
+class VideoPacket(NamedTuple):
+    time_s: float
+    is_key: bool
+    content: tuple[str, str]  # size and checksum, which identify a packet wherever it is read
+
+
+def _video_packets(path: str, input_args: tuple[str, ...] = (), output_args: tuple[str, ...] = ()) -> list[VideoPacket]:
+    """The video packets a stream copy would write, with source timestamps."""
+    proc = _run_subprocess(
+        ["ffmpeg", "-hide_banner", "-nostdin", "-v", "error", "-fflags", "+genpts", *input_args, "-i", path,
+         "-map", "0:v:0", "-c", "copy", "-copyts", "-avoid_negative_ts", "disabled", *output_args, "-f", "framecrc", "-"]
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"ffmpeg could not list video packets of {path}:\n{proc.stderr}")
+    time_base = 0.0
+    packets: list[VideoPacket] = []
+    for line in proc.stdout.splitlines():
+        if line.startswith("#tb 0:"):
+            num, den = line.split(":", 1)[1].strip().split("/")
+            time_base = int(num) / int(den)
+        elif line and not line.startswith("#"):
+            fields = [f.strip() for f in line.split(",")]
+            # framecrc prints flags (F=...) only for packets that are not plain keyframes.
+            is_key = not any(f.startswith("F=") for f in fields)
+            packets.append(VideoPacket(int(fields[2]) * time_base, is_key, (fields[4], fields[5])))
+    return packets
+
+
+def _keyframe_packets(path: str, start_time: float) -> list[VideoPacket]:
+    """Keyframes in time order, timed from the start of the file as -ss counts."""
+    keys = [p._replace(time_s=round(max(0.0, p.time_s - start_time), 6)) for p in _video_packets(path) if p.is_key]
+    return sorted(keys)
+
+
+# Demuxers do not land exactly where asked: Matroska with B-frames needs a seek past the
+# keyframe, and MPEG-TS/PS can skip to the next one. These are tried until one is right.
+SEEK_NUDGES_S = (0.001, 0.15, -0.15, 0.3, 0.6, -0.5, -1.5, -5.0)
+
+
+def _seek_for_keyframe(path: str, start_time: float, keys: list[VideoPacket], wanted: int) -> tuple[float | None, float]:
+    """
+    Return (-ss value, time the copied video then starts at) for keys[wanted], or for the
+    closest earlier keyframe that can be reached. None means copy from the beginning.
+    """
+    best: tuple[int, float | None] = (0, None)
+    for nudge in SEEK_NUDGES_S:
+        seek = max(0.0, keys[wanted].time_s + nudge)
+        first = _video_packets(path, ("-ss", f"{seek:.6f}"), ("-frames:v", "1"))
+        # Timestamps read after a seek can be off in MPEG-PS, so the packet is found by content.
+        same = [i for i, key in enumerate(keys) if first and key.content == first[0].content]
+        if not same:
             continue
-        val = frame.get("best_effort_timestamp_time")
-        if val in (None, ""):
-            val = frame.get("pkt_pts_time")
-        if val in (None, ""):
-            val = frame.get("pkt_dts_time")
-        if val in (None, ""):
-            continue
-        try:
-            t_s = float(val)
-        except Exception:
-            continue
-        if math.isfinite(t_s):
-            out.append(t_s)
-    return sorted(set(round(x, 6) for x in out if x >= 0.0))
+        landed = min(same, key=lambda i: abs(keys[i].time_s - (first[0].time_s - start_time)))
+        if best[0] < landed <= wanted:
+            best = (landed, seek)
+            if landed == wanted:
+                break
+    return best[1], keys[best[0]].time_s if best[1] is not None else 0.0
 
 
 def align_clip_to_keyframes(
@@ -184,50 +213,44 @@ def align_clip_to_keyframes(
     end_s: float,
     start_keyframe_mode: str = "cover",
     end_keyframe_mode: str = "cover",
-    keyframes: list[float] | None = None,
 ) -> KeyframeAlignedClip:
     req_start = max(0.0, float(start_s))
     req_end = max(req_start, float(end_s))
     duration_s = ffprobe_duration_seconds(path)
+    if req_start >= duration_s:
+        raise RuntimeError(f"Start {req_start:.3f}s is past the end of the video ({duration_s:.3f}s)")
     req_end = min(req_end, duration_s)
-    if keyframes is None:
-        keyframes = get_video_keyframes(path)
+    start_time = ffprobe_start_time_seconds(path)
+    keys = _keyframe_packets(path, start_time)
+    keyframes = [key.time_s for key in keys]
     if not keyframes:
-        return KeyframeAlignedClip(
-            requested_start_s=req_start,
-            requested_end_s=req_end,
-            remux_start_s=req_start,
-            remux_end_s=req_end,
-            padded_head_s=0.0,
-            padded_tail_s=0.0,
-        )
-    prev_start_keys = [t for t in keyframes if t <= req_start]
-    next_start_keys = [t for t in keyframes if t >= req_start]
-    prev_end_keys = [t for t in keyframes if t <= req_end]
-    next_end_keys = [t for t in keyframes if t >= req_end]
+        raise RuntimeError(f"No video keyframes found in {path}")
 
     if req_start <= 0.0:
-        remux_start = 0.0
+        wanted_start = 0.0
     elif start_keyframe_mode == "inside":
-        remux_start = next_start_keys[0] if next_start_keys else duration_s
+        wanted_start = next((t for t in keyframes if t >= req_start), duration_s)
     else:
-        remux_start = prev_start_keys[-1] if prev_start_keys else 0.0
+        wanted_start = next((t for t in reversed(keyframes) if t <= req_start), 0.0)
 
     if req_end >= duration_s:
         remux_end = duration_s
     elif end_keyframe_mode == "inside":
-        remux_end = prev_end_keys[-1] if prev_end_keys else 0.0
+        remux_end = next((t for t in reversed(keyframes) if t <= req_end), 0.0)
     else:
-        remux_end = next_end_keys[0] if next_end_keys else duration_s
+        remux_end = next((t for t in keyframes if t >= req_end), duration_s)
+    remux_end = min(remux_end, duration_s)
 
-    remux_start = max(0.0, min(remux_start, duration_s))
-    remux_end = max(remux_start, min(remux_end, duration_s))
-    if remux_end <= remux_start and req_end > req_start:
+    if remux_end <= wanted_start:
         raise RuntimeError(
             "No keyframe-safe content remains after applying "
             f"start_keyframe_mode={start_keyframe_mode!r}, end_keyframe_mode={end_keyframe_mode!r} "
             f"to requested clip {req_start:.3f}-{req_end:.3f}s"
         )
+    seek_s, remux_start = (None, 0.0)
+    wanted = bisect.bisect_right(keyframes, wanted_start) - 1
+    if wanted > 0:
+        seek_s, remux_start = _seek_for_keyframe(path, start_time, keys, wanted)
     return KeyframeAlignedClip(
         requested_start_s=req_start,
         requested_end_s=req_end,
@@ -235,6 +258,7 @@ def align_clip_to_keyframes(
         remux_end_s=remux_end,
         padded_head_s=max(0.0, req_start - remux_start),
         padded_tail_s=max(0.0, remux_end - req_end),
+        seek_s=seek_s,
     )
 
 
@@ -244,7 +268,6 @@ def remux_clip_lossless(
     *,
     start_s: float,
     end_s: float,
-    align_to_keyframes: bool = True,
     start_keyframe_mode: str = "cover",
     end_keyframe_mode: str = "cover",
     overwrite: bool = True,
@@ -258,23 +281,19 @@ def remux_clip_lossless(
         end_s=end_s,
         start_keyframe_mode=start_keyframe_mode,
         end_keyframe_mode=end_keyframe_mode,
-    ) if align_to_keyframes else KeyframeAlignedClip(
-        requested_start_s=max(0.0, float(start_s)),
-        requested_end_s=max(0.0, float(end_s)),
-        remux_start_s=max(0.0, float(start_s)),
-        remux_end_s=max(0.0, float(end_s)),
-        padded_head_s=0.0,
-        padded_tail_s=0.0,
     )
+    seek = [] if aligned.seek_s is None else ["-ss", f"{aligned.seek_s:.6f}"]
     cmd = [
         "ffmpeg",
         "-hide_banner",
         "-nostdin",
         "-y" if overwrite else "-n",
-        "-ss",
-        f"{aligned.remux_start_s:.3f}",
+        # MPEG program streams leave some timestamps out, which Matroska cannot store.
+        "-fflags",
+        "+genpts",
+        *seek,
         "-to",
-        f"{aligned.remux_end_s:.3f}",
+        f"{aligned.remux_end_s:.6f}",
         "-i",
         input_path,
         "-map",
