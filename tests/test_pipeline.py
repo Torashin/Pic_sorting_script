@@ -19,7 +19,7 @@ class PipelineTests(ReportCase):
         a, b = self.tape("a", "tape_a.mkv", 600.0), self.tape("b", "tape_b.mkv", 600.0)
         self.match(a, b, [(0.0, 600.0)], [(0.0, 600.0)])
         export_excel(pd.DataFrame(self.matches), TIMELINE_REPORT)
-        self.find = self.patch("video_dedupe.find_video_duplicates")
+        self.find = self.patch("dedupe.pipeline.find_video_duplicates")
         self.tune = self.patch("dedupe.pipeline.auto_tune_timeline_from_reports", return_value={"gate": 1})
 
     def run_pipeline(self, **options):

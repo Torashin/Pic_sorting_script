@@ -6,6 +6,7 @@ import datetime
 import glob
 import os
 import platform
+import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -78,17 +79,39 @@ def format_excel_sheet(df: pd.DataFrame, ws) -> None:
                 cell.number_format = fmt
 
 
-def _swap_in(new_path: str, path: str) -> None:
-    if os.path.exists(path) and path not in backup_reports([path]):
-        raise PermissionError(path)
-    os.replace(new_path, path)
+def _copy_to_backups(path: str, label: str) -> str:
+    backup_dir = os.path.join(REPORTS_DIR, "archive", "backups")
+    os.makedirs(backup_dir, exist_ok=True)
+    stem, ext = os.path.splitext(os.path.basename(path))
+    stem = f"{stem}__{time.strftime('%Y%m%d_%H%M%S')}" + (f"__{label}" if label else "")
+    copy = os.path.join(backup_dir, f"{stem}{ext}")
+    n = 2
+    while os.path.exists(copy):
+        copy = os.path.join(backup_dir, f"{stem}__{n}{ext}")
+        n += 1
+    shutil.copy2(path, copy)
+    return copy
 
 
-def replace_workbook(path: str, write: Callable[[str], None]) -> None:
+def _swap_in(new_path: str, path: str, label: str) -> None:
+    if not os.path.exists(path):
+        os.replace(new_path, path)
+        return
+    backup = _copy_to_backups(path, label)
+    try:
+        os.replace(new_path, path)
+    except OSError:
+        # The old workbook is still in place, and a retry makes a fresh copy of it.
+        os.remove(backup)
+        raise
+    print(f"[reports] backup: {path} -> {backup}", flush=True)
+
+
+def replace_workbook(path: str, write: Callable[[str], None], *, backup_label: str = "") -> None:
     """
     Write a workbook beside the old one, then back up the old one and swap.
 
-    An error while writing leaves the old workbook as it was. Raises if the old
+    A failure at any step leaves the old workbook as it was. Raises if the old
     workbook stays locked and the user gives up.
     """
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
@@ -98,7 +121,7 @@ def replace_workbook(path: str, write: Callable[[str], None]) -> None:
         write(unfinished)
         while True:
             try:
-                return _swap_in(unfinished, path)
+                return _swap_in(unfinished, path, backup_label)
             except PermissionError as e:
                 choice = sg.popup_yes_no(
                     f"Can't write to file:\n{path}\n\nIt might be open in Excel.\n\nRetry?",
@@ -106,7 +129,7 @@ def replace_workbook(path: str, write: Callable[[str], None]) -> None:
                     keep_on_top=True,
                 )
                 if choice != "Yes":
-                    raise RuntimeError(f"{path} was not written. Close it in Excel and run again.") from e
+                    raise PermissionError(f"{path} was not written. Close it in Excel and run again.") from e
     finally:
         if os.path.exists(unfinished):
             os.remove(unfinished)
@@ -134,40 +157,6 @@ def infer_mode_from_path(path: str) -> str:
     for ch in stem:
         out.append(ch if (ch.isalnum() or ch == "_") else "_")
     return "".join(out) or "report"
-
-
-def backup_reports(report_paths: list[str], *, label: str = "") -> dict[str, str]:
-    """
-    Move existing reports into reports/archive/backups with a stable naming scheme so reruns
-    don't overwrite old outputs.
-    Returns {original_path: backup_path}.
-    """
-    backups: dict[str, str] = {}
-    stamp = time.strftime("%Y%m%d_%H%M%S")
-    backup_dir = os.path.join(REPORTS_DIR, "archive", "backups")
-    os.makedirs(backup_dir, exist_ok=True)
-    label_clean = "".join(ch if (ch.isalnum() or ch in ("-", "_")) else "_" for ch in str(label or ""))
-    label_clean = label_clean.strip("_")
-    label_suffix = f"__{label_clean}" if label_clean else ""
-    for path in report_paths:
-        if not path:
-            continue
-        if not os.path.exists(path):
-            continue
-        base_name = os.path.basename(path)
-        stem, ext = os.path.splitext(base_name)
-        dst = os.path.join(backup_dir, f"{stem}__{stamp}{label_suffix}{ext}")
-        n = 2
-        while os.path.exists(dst):
-            dst = os.path.join(backup_dir, f"{stem}__{stamp}{label_suffix}__{n}{ext}")
-            n += 1
-        try:
-            os.replace(path, dst)
-            backups[path] = dst
-            print(f"[reports] backup: {path} -> {dst}", flush=True)
-        except Exception as e:
-            print(f"[reports] backup failed for {path}: {e}", flush=True)
-    return backups
 
 
 def archived_copies(report_path: str) -> list[str]:

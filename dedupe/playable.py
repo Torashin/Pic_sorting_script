@@ -7,15 +7,12 @@ from dataclasses import dataclass
 
 from dedupe.frames import estimate_trim_bounds
 from dedupe.hash_store import VideoHashStore
-from dedupe.hashing import bytes_to_int64, filter_hash_seq
 from dedupe.intervals import interval_complement, merge_intervals_simple
 from dedupe.settings import (
     ANCHOR_STEP_S,
     ANCHOR_WINDOW_S,
     TIMELINE_HASH_EDGE_TRIM_MIN_S,
     TIMELINE_INTERNAL_DEAD_AUDIO_GAP_MIN_S,
-    TIMELINE_MAX_BITCOUNT,
-    TIMELINE_MIN_BITCOUNT,
     TIMELINE_STEP_S,
 )
 from dedupe.video_files import normalize_path
@@ -192,13 +189,7 @@ class TapeHashes:
 
     def timeline(self, path: str) -> list[tuple[float, int]]:
         if path not in self._timelines:
-            raw, _trim = self.store.get_timeline(path, step_s=TIMELINE_STEP_S)
-            self._timelines[path] = filter_hash_seq(
-                [(t, bytes_to_int64(h)) for t, h in raw],
-                min_bitcount=TIMELINE_MIN_BITCOUNT,
-                max_bitcount=TIMELINE_MAX_BITCOUNT,
-                collapse_runs=False,
-            )
+            self._timelines[path] = self.store.get_timeline_seq(path)
         return self._timelines[path]
 
     def anchors(self, path: str) -> dict[str, list[tuple[float, bytes]]]:

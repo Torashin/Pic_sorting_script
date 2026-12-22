@@ -42,20 +42,37 @@ class ReplaceWorkbookTests(unittest.TestCase):
 
     def test_giving_up_on_a_locked_report_raises(self):
         with (
-            mock.patch.object(report_files, "backup_reports", return_value={}),
+            mock.patch.object(report_files.os, "replace", side_effect=PermissionError),
             mock.patch.object(report_files.sg, "popup_yes_no", return_value="No"),
-            self.assertRaisesRegex(RuntimeError, "was not written"),
+            self.assertRaisesRegex(PermissionError, "was not written"),
         ):
             self.export("new")
         self.assertEqual(self.value(), "old")
+        self.assertEqual(archived_copies(self.path), [])
+
+    def test_failed_backup_leaves_the_old_report(self):
+        with mock.patch.object(report_files.shutil, "copy2", side_effect=OSError("no space")):
+            with self.assertRaises(OSError):
+                self.export("new")
+        self.assertEqual(self.value(), "old")
+        self.assertEqual([n for n in os.listdir("reports") if "unfinished" in n], [])
 
     def test_retry_writes_once_the_report_is_unlocked(self):
+        replace, calls = os.replace, []
+
+        def locked_once(source, target):
+            calls.append(target)
+            if len(calls) == 1:
+                raise PermissionError(target)
+            replace(source, target)
+
         with (
-            mock.patch.object(report_files, "backup_reports", side_effect=[{}, {self.path: "backup"}]),
+            mock.patch.object(report_files.os, "replace", side_effect=locked_once),
             mock.patch.object(report_files.sg, "popup_yes_no", return_value="Yes"),
         ):
             self.export("new")
         self.assertEqual(self.value(), "new")
+        self.assertEqual([self.value(p) for p in archived_copies(self.path)], ["old"])
 
 
 if __name__ == "__main__":

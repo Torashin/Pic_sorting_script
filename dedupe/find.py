@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import time
 from typing import List
 
@@ -11,11 +10,9 @@ import pandas as pd
 from dedupe import settings
 from dedupe.audio_mode import run_audio
 from dedupe.pairs import focus_set
-from dedupe.report_files import export_excel
 from dedupe.scan_config import AudioConfig, ScanRun, TimelineConfig, from_prefixed
-from dedupe.scan_report import append_sheets, unreadable_sheet
 from dedupe.timeline_mode import run_timeline
-from dedupe.video_files import collect_video_tasks, file_identities, list_videos_in_folder
+from dedupe.video_files import collect_video_tasks, file_identities
 from dedupe.visual_mode import VisualConfig, run_visual
 
 
@@ -146,42 +143,3 @@ def find_video_duplicates(
         top_k=top_k,
         use_gpu=use_gpu,
     ))
-
-
-def list_videos_missing_duplicates(
-    folder_a: str,
-    folder_b: str,
-    report_path: str | None = None,
-    refine_mode: str = "anchors",
-    faiss_threshold: float = settings.FAISS_THRESHOLD,
-    align_threshold: float = settings.ALIGN_THRESHOLD,
-    align_offset_limit_s: float = settings.ALIGN_OFFSET_LIMIT_S,
-) -> pd.DataFrame:
-    """
-    Compare two folders and list videos in folder_a that have no match in folder_b.
-    Writes a single-column Excel report to reports/ and returns the DataFrame.
-    """
-    if report_path is None:
-        report_path = os.path.join(settings.REPORTS_DIR, "missing_from_folder_b.xlsx")
-
-    videos_a = list_videos_in_folder(folder_a)
-
-    matches_df = find_video_duplicates(
-        directories=[folder_a, folder_b],
-        faiss_threshold=faiss_threshold,
-        align_threshold=align_threshold,
-        align_offset_limit_s=align_offset_limit_s,
-        self_compare=False,
-        report_path=os.path.join(settings.REPORTS_DIR, "temp_duplicates_report.xlsx"),
-        refine_mode=refine_mode,
-        export_report=False,
-        open_report=False,
-    )
-
-    matched_a = set(matches_df["file_a"]) if not matches_df.empty else set()
-    missing = [path for path in videos_a if path not in matched_a]
-
-    out_df = pd.DataFrame({"missing_in_folder_b": missing})
-    export_excel(out_df, report_path)
-    append_sheets(report_path, [unreadable_sheet(matches_df.attrs.get("unreadable", {}))], "missing")
-    return out_df

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 
 from dedupe.consolidate import consolidate_dedupe_reports
+from dedupe.find import find_video_duplicates
 from dedupe.report_files import open_excel_file, resolve_report_path
 from dedupe.settings import (
     REPORTS_DIR,

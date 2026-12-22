@@ -20,7 +20,7 @@ else:
         with exiftool.ExifToolHelper(executable=exiftool_path) as et:
             version = et.execute("-ver")
             exiftool_supported = True
-    except Exception as e:
+    except Exception:
         exiftool_supported = False
         print('Please install exiftool for full compatibility')
 

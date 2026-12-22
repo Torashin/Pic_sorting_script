@@ -7,9 +7,9 @@ from pathlib import Path
 
 import openpyxl
 
+from dedupe.report_files import replace_workbook
 from dedupe.workbook_state import EDIT_PLAN_SHEET_COLUMNS
 from workflow.cells import path_key, safe_text
-from workflow.save import save_workbook
 
 USER_EDIT_HEADERS = {"notes", "proposed_new_name", "proposed_output_name"}
 # A file's own name, next to the column holding its path.
@@ -19,6 +19,10 @@ OTHER_NAME_HEADERS = {"file_a", "file_b", "file_b_1", "file_b_2", "borderline_ma
 NAME_LIST_HEADERS = {"matched_file_names", "matched_file_a_names", "matched_file_b_names"}
 # Written by the scans next to the consolidated workbook; a rebuild reads them.
 MODE_REPORTS = ("anchors", "legacy", "audio", "timeline", "timestamps")
+
+
+def _save(path: str | Path, wb: openpyxl.Workbook) -> None:
+    replace_workbook(str(path), wb.save, backup_label="workflow")
 
 
 def _build_header_map(ws) -> dict[str, int]:
@@ -126,7 +130,7 @@ def update_after_renames(workbook_path: str, results: list[dict[str, object]]) -
             continue
         # One locked file must not leave the others still using the old names.
         try:
-            save_workbook(path, wb)
+            _save(path, wb)
         except OSError as exc:
             print(f"[workflow] {path} was not updated with the new names: {exc}", flush=True)
             failures.append(exc)
@@ -144,7 +148,7 @@ def mark_done(workbook_path: str, results: list[dict[str, object]], status: str)
         found = _result_row(wb, row)
         if found:
             _set_cell(*found, "execution_status", "done")
-    save_workbook(Path(workbook_path), wb)
+    _save(workbook_path, wb)
 
 
 def ensure_edit_plan_sheet(workbook_path: str) -> None:
@@ -158,4 +162,4 @@ def ensure_edit_plan_sheet(workbook_path: str) -> None:
     last = max(present.values(), default=0)
     for col_idx, header in enumerate(missing, start=last + 1):
         ws.cell(row=1, column=col_idx).value = header
-    save_workbook(Path(workbook_path), wb)
+    _save(workbook_path, wb)
