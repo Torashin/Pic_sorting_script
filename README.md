@@ -1,123 +1,145 @@
 # Pic Sorting Script
 
-## Overview
-This project started as a personal media-library tool and now contains two substantial workflows:
+Two tools for tidying a family media library on Windows:
 
-1. Photo/video sorting and renaming based on metadata, filesystem dates, and folder/date hints.
-2. Home-video deduplication, timestamp extraction, review reporting, and lossless remux planning.
+- **Photo sorter** (`main.py`): a small window that copies or moves photos and videos into `YYYY-MM` folders by the date they were taken.
+- **Home-video de-duplicator** (`video_dedupe.py` and `video_rename_remux.py`): compares two folders of digitised tapes, writes an Excel workbook showing what overlaps and what is unique, then renames files and cuts out the unique parts without re-encoding.
 
-It is still a pragmatic working tool rather than a polished end-user application. The code is useful, but it assumes the user is comfortable editing Python run blocks, reviewing generated Excel workbooks, and making backups before applying changes.
+Back up your files before you use *Move*, or `--apply`.
 
-## Main components
+## Setup
 
-### `main.py`
-PySimpleGUI desktop front-end for the original sorting workflow in `funcs.py`.
+You need:
 
-### `funcs.py`
-Core photo/video sorting, metadata handling, copy/move logic, and assorted file-management helpers.
+- Windows and Python 3.14 with Tcl/Tk. FAISS had no Python 3.15 wheel as of 18 October 2026.
+- `ffmpeg` and `ffprobe` on PATH, for the video tools.
+- ExifTool is included in `resources/`.
 
-### `video_dedupe.py`
-The main dedupe pipeline. It can:
-
-- compare two folders of videos
-- run anchor/audio/timeline matching
-- scan camcorder on-screen timestamps
-- infer coverage/unique-content relationships
-- build review workbooks in `reports/`
-- maintain a unified cache in `resources/cache/video_cache.json`
-
-### `video_rename_remux.py`
-Workbook-driven execution runner for:
-
-- renaming files based on `Rename_Queue` / `Rename_Done`
-- losslessly remuxing segments from `Remux_Plan` and optionally `Remux_Short`
-- migrating cache keys when files are renamed
-
-## Typical dedupe workflow
-1. Run `video_dedupe.py` to refresh scans and rebuild `reports/dedupe_consolidated.xlsx`.
-2. Review the workbook:
-   - rename decisions in `Rename_Queue`
-   - remux decisions in `Remux_Plan`
-   - optional short segments in `Remux_Short`
-3. Run `video_rename_remux.py` in dry-run mode first.
-4. Run `video_rename_remux.py` with `apply=True` once satisfied.
-
-## Requirements
-
-Use Python 3.14 with Tcl/Tk installed. The pinned Windows package versions
-are in `requirements.txt`. With PyCharm using the project's `.venv`, install
-from the repository root using PowerShell:
+In PowerShell, from the repository root:
 
 ```powershell
-& .\.venv\Scripts\python.exe -m pip install --only-binary=:all: -r requirements.txt
-& .\.venv\Scripts\python.exe -m pip check
-& .\.venv\Scripts\python.exe main.py
+py -3.14 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install --only-binary=:all: -r requirements.txt
 ```
 
-The environment uses NumPy 2 and includes pandas, FAISS, OpenCV, and HEIF
-support. pandas remains on 2.3 and OpenCV on 4.x to retain the existing APIs.
-Python 3.15 is not supported by this setup because FAISS has no compatible
-wheel as of 18 October 2026.
+Run every command below from the repository root. Reports and the cache are written to folders relative to it.
 
-Run the compatibility checks from the repository root (the GUI check briefly
-opens a window; sorting checks use temporary sample files):
+## Sort photos
 
 ```powershell
-& .\.venv\Scripts\python.exe -m unittest discover -s tests -v
+.\.venv\Scripts\python.exe main.py
 ```
 
-External tools used by the project:
+Choose a source folder, a destination folder and the options, then press *Go!*.
 
-- `ffmpeg`
-- `ffprobe`
-- `ExifTool`
+The sorter reads up to four dates for each file: its metadata, the file date, the file name and the folder name. It uses the metadata or file date when it agrees with another one. If the dates disagree too much, it does not guess.
 
-This repo keeps `resources/exiftool.exe` and `resources/exiftool` in-tree.
-On Windows, `funcs.py` explicitly passes the bundled executable's absolute
-path to PyExifTool, so ExifTool does not need to be on PATH. FFmpeg and ffprobe
-must be on PATH for video/audio processing.
+| Destination folder | What goes there |
+|---|---|
+| `YYYY-MM/` | Files with a date the sorter trusts |
+| `Duplicates/` | Files with the same name and date folder as one already sorted, and the same bytes or the same picture and metadata |
+| `Couldn't Sort/` | Files with no trustworthy date |
+| `Unsupported/` | Files that are not `.jpg`, `.jpeg`, `.heic`, `.png`, `.mov`, `.mp4`, `.m4v`, `.mpg` or `.avi` |
 
-## PySimpleGUI note
-The repository includes:
+An existing file is never overwritten. A different file with the same name gets a number, such as `IMG_1 (2).jpg`. Files that failed are listed when the run ends.
 
-- `Other/PySimpleGUI-4.60.5-main/PySimpleGUI-4.60.5-py3-none-any.whl`
+`photos/tools.py` has extra helpers to run from Python, such as converting HEIC to JPEG.
 
-This wheel is retained for historical use. The current requirements install
-PySimpleGUI 6.3 from PyPI, whose window creation works with Tcl/Tk 9. The old
-4.60.5 wheel uses a removed Tcl command and must not be installed in this
-environment.
+## De-duplicate home videos
 
-## Generated files
-These are runtime artifacts and should not normally be committed:
+Folder A holds the tapes you may want to retire. Folder B holds the versions you want to keep.
 
-- `reports/`
-- `resources/cache/`
-- `resources/timestamp_debug/`
-- local workflow test outputs under `Other/`
+### 1. Choose the folders
 
-The root `.gitignore` excludes them.
+Copy `local_settings.example.json` to `local_settings.json` and edit it. Git ignores that file.
+
+- `video_dedupe` takes `folder_a`, `folder_b` and any option of `run_dedupe_pipeline` in `dedupe/pipeline.py`.
+- `video_rename_remux` takes any option of `run_workflow` in `video_rename_remux.py`.
+
+### 2. Scan and build the workbook
+
+```powershell
+.\.venv\Scripts\python.exe video_dedupe.py
+```
+
+You can also give the two folders on the command line. The first scan reads every video and takes a long time. Later scans reuse `resources/cache/video_cache.json`.
+
+| Option | What it compares |
+|---|---|
+| `run_timeline_scan` (on by default) | Picture hashes along the whole tape. Finds partial overlaps. |
+| `run_anchors_scan` | Picture hashes at the start and end only |
+| `run_audio_scan` | Sound |
+| `run_legacy_scan` | A few frames per video |
+| `run_timestamp_scan` | Reads the camcorder's on-screen dates with Windows text recognition |
+
+Automatic worker counts leave one processor core free, so the computer stays usable.
+
+### 3. Review `reports/dedupe_consolidated.xlsx`
+
+| Sheet | Use |
+|---|---|
+| `Rename_Queue`, `Rename_Done` | Every tape, grouped by match. Type new names in `proposed_new_name`. |
+| `Remux_Plan`, `Remux_Short` | Stretches found only on an A tape. `Remux_Short` holds the brief ones. |
+| `Edit_Plan` | Your own list of clips to cut and join |
+| `Carried_Over` | Your entries for tapes or stretches that are no longer listed |
+| `Consolidated`, `A_Coverage`, `B_Coverage`, `Unmatched_A`, `Unmatched_B`, `B_Group_Compare` | The evidence |
+
+To mark a row for step 4, put `run` in `execution_status`. A rebuild keeps what you typed.
+
+The matching is an estimate. Gaps between two matched stretches can be counted as matched, and an A tape that is at least 97% covered has no stretches listed. Watch a tape before you delete it.
+
+### 4. Rename and cut
+
+See what would happen first. This changes nothing:
+
+```powershell
+.\.venv\Scripts\python.exe video_rename_remux.py --mode all
+```
+
+Then add `--apply` to do it. With no arguments at all, the script uses `local_settings.json` instead.
+
+- `--mode` is `rename`, `remux` (the two remux sheets), `edit` (`Edit_Plan`) or `all`.
+- `--include-short` adds the `Remux_Short` rows.
+- Cut files go to `Other/remux_output/`. The source tapes are not changed.
+- Cuts can only start on a keyframe, so an output may begin slightly before the time you gave.
+- Each applied run writes a record of old and new names to `reports/`.
+- The exit code is 1 if any row failed.
+
+Save the workbook in Excel after an applied run if it contains formulas. Until then, their values are missing and those rows are refused.
+
+Before a workbook is replaced, the old one is copied to `reports/archive/backups/`.
+
+## Code layout
+
+| Path | Contents |
+|---|---|
+| `main.py`, `photos/` | Photo sorter window, and the sorting code |
+| `video_dedupe.py`, `dedupe/` | Video scans, cache, matching and the review workbook. Thresholds are in `dedupe/settings.py`. |
+| `video_rename_remux.py`, `workflow/` | Carrying out the workbook rows |
+| `audio_processing.py`, `camcorder_timestamp_ocr.py` | Sound fingerprints and on-screen date reading |
+| `run_settings.py` | Reads `local_settings.json` |
+| `Other/` | Two standalone helpers and an old PySimpleGUI wheel. Don't install the wheel: it does not work with Tcl/Tk 9. |
+| `tests/` | Tests, which use generated files in temporary folders |
+
+Run the tests with:
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests
+```
+
+They take about a minute. One of them briefly opens a window.
 
 ## Local and public branches
 
-`master` is the public branch and uses generic example paths. Keep personal
-paths and run settings on the local `private` branch. Transfer shared fixes
-with selective cherry-picks rather than merging private history into master.
-Push the public branch explicitly with `git push origin master`; avoid
-`--all` and `--mirror`. Local `.env` files and `local_settings.json` are ignored.
+`master` is public and holds no personal paths. Personal settings live in `local_settings.json`, which is committed only on the local `private` branch.
 
-## Utility scripts in `Other/`
-`Other/` contains small standalone helpers that were useful during development and are kept as generic utilities:
+Apart from that file and the task notes in `task_list/`, the two branches have the same content. Copy shared changes to `master` with cherry-picks, never a merge. Push with `git push origin master`. Never use `--all` or `--mirror`.
 
-- `Other/folder_renaming.py`
-- `Other/list_files_in_folder.py`
+## Decisions
 
-They are not part of the core dedupe pipeline.
-
-## Status / caveats
-- The project is powerful but not simplified.
-- The dedupe workflow is designed around spreadsheet review.
-- Some run blocks still assume the user will edit local paths before running.
-- Backups are strongly recommended before any rename/move/remux operation.
+- 2026-12-22: `private` is never pushed to GitHub. `master` follows it without the personal files.
+- 2026-12-22: Heavy scans leave one processor core free.
 
 ## License
-This project is licensed under the GNU General Public License v3.0. See `COPYING`.
+
+GNU General Public License v3.0. See `COPYING`.
