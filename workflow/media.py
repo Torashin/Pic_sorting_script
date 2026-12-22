@@ -1,0 +1,326 @@
+"""ffprobe queries and lossless ffmpeg cuts."""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import subprocess
+import tempfile
+from dataclasses import dataclass
+from pathlib import Path
+
+@dataclass(frozen=True)
+class KeyframeAlignedClip:
+    requested_start_s: float
+    requested_end_s: float
+    remux_start_s: float
+    remux_end_s: float
+    padded_head_s: float
+    padded_tail_s: float
+
+
+def _run_subprocess(cmd: list[str]) -> subprocess.CompletedProcess:
+    return subprocess.run(
+        cmd,
+        check=False,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+
+
+def ffprobe_duration_seconds(path: str) -> float:
+    proc = _run_subprocess(
+        [
+            "ffprobe",
+            "-hide_banner",
+            "-v",
+            "error",
+            "-show_entries",
+            "format=duration",
+            "-of",
+            "default=noprint_wrappers=1:nokey=1",
+            path,
+        ]
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"ffprobe duration failed for {path}:\n{proc.stderr}")
+    try:
+        return float(proc.stdout.strip())
+    except ValueError as exc:
+        raise RuntimeError(f"Could not parse duration for {path}") from exc
+
+
+def ffprobe_stream_signatures(path: str) -> list[dict[str, object]]:
+    proc = _run_subprocess(
+        [
+            "ffprobe",
+            "-hide_banner",
+            "-v",
+            "error",
+            "-show_streams",
+            "-of",
+            "json",
+            path,
+        ]
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"ffprobe streams failed for {path}:\n{proc.stderr}")
+    try:
+        data = json.loads(proc.stdout or "{}")
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"Could not decode ffprobe streams for {path}") from exc
+    out: list[dict[str, object]] = []
+    for stream in data.get("streams", []):
+        if not isinstance(stream, dict):
+            continue
+        codec_type = str(stream.get("codec_type") or "")
+        codec_name = str(stream.get("codec_name") or "")
+        if not codec_type or not codec_name:
+            continue
+        sig: dict[str, object] = {
+            "codec_type": codec_type,
+            "codec_name": codec_name,
+            "codec_tag_string": str(stream.get("codec_tag_string") or ""),
+            "pix_fmt": str(stream.get("pix_fmt") or ""),
+            "width": int(stream.get("width") or 0) if codec_type == "video" else 0,
+            "height": int(stream.get("height") or 0) if codec_type == "video" else 0,
+            "sample_rate": str(stream.get("sample_rate") or "") if codec_type == "audio" else "",
+            "channels": int(stream.get("channels") or 0) if codec_type == "audio" else 0,
+            "channel_layout": str(stream.get("channel_layout") or "") if codec_type == "audio" else "",
+        }
+        out.append(sig)
+    return out
+
+
+def stream_signature_key(signature: dict[str, object]) -> tuple[object, ...]:
+    return (
+        signature.get("codec_type"),
+        signature.get("codec_name"),
+        signature.get("codec_tag_string"),
+        signature.get("pix_fmt"),
+        signature.get("width"),
+        signature.get("height"),
+        signature.get("sample_rate"),
+        signature.get("channels"),
+        signature.get("channel_layout"),
+    )
+
+
+def stream_signature_summary(signatures: list[dict[str, object]]) -> str:
+    parts: list[str] = []
+    for sig in signatures:
+        kind = str(sig.get("codec_type") or "?")
+        codec = str(sig.get("codec_name") or "?")
+        if kind == "video":
+            dims = ""
+            if int(sig.get("width") or 0) and int(sig.get("height") or 0):
+                dims = f" {int(sig.get('width'))}x{int(sig.get('height'))}"
+            parts.append(f"video {codec}{dims}")
+        elif kind == "audio":
+            rate = str(sig.get("sample_rate") or "")
+            chans = int(sig.get("channels") or 0)
+            suffix = ""
+            if rate:
+                suffix += f" {rate}Hz"
+            if chans:
+                suffix += f" {chans}ch"
+            parts.append(f"audio {codec}{suffix}")
+        else:
+            parts.append(f"{kind} {codec}")
+    return "; ".join(parts)
+
+
+def get_video_keyframes(path: str) -> list[float]:
+    proc = _run_subprocess(
+        [
+            "ffprobe",
+            "-hide_banner",
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-skip_frame",
+            "nokey",
+            "-show_frames",
+            "-show_entries",
+            "frame=best_effort_timestamp_time,pkt_dts_time,pkt_pts_time",
+            "-of",
+            "json",
+            path,
+        ]
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(f"ffprobe keyframes failed for {path}:\n{proc.stderr}")
+    try:
+        data = json.loads(proc.stdout or "{}")
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"Could not decode ffprobe keyframes for {path}") from exc
+    out: list[float] = []
+    for frame in data.get("frames", []):
+        if not isinstance(frame, dict):
+            continue
+        val = frame.get("best_effort_timestamp_time")
+        if val in (None, ""):
+            val = frame.get("pkt_pts_time")
+        if val in (None, ""):
+            val = frame.get("pkt_dts_time")
+        if val in (None, ""):
+            continue
+        try:
+            t_s = float(val)
+        except Exception:
+            continue
+        if math.isfinite(t_s):
+            out.append(t_s)
+    return sorted(set(round(x, 6) for x in out if x >= 0.0))
+
+
+def align_clip_to_keyframes(
+    path: str,
+    *,
+    start_s: float,
+    end_s: float,
+    start_keyframe_mode: str = "cover",
+    end_keyframe_mode: str = "cover",
+    keyframes: list[float] | None = None,
+) -> KeyframeAlignedClip:
+    req_start = max(0.0, float(start_s))
+    req_end = max(req_start, float(end_s))
+    duration_s = ffprobe_duration_seconds(path)
+    req_end = min(req_end, duration_s)
+    if keyframes is None:
+        keyframes = get_video_keyframes(path)
+    if not keyframes:
+        return KeyframeAlignedClip(
+            requested_start_s=req_start,
+            requested_end_s=req_end,
+            remux_start_s=req_start,
+            remux_end_s=req_end,
+            padded_head_s=0.0,
+            padded_tail_s=0.0,
+        )
+    prev_start_keys = [t for t in keyframes if t <= req_start]
+    next_start_keys = [t for t in keyframes if t >= req_start]
+    prev_end_keys = [t for t in keyframes if t <= req_end]
+    next_end_keys = [t for t in keyframes if t >= req_end]
+
+    if req_start <= 0.0:
+        remux_start = 0.0
+    elif start_keyframe_mode == "inside":
+        remux_start = next_start_keys[0] if next_start_keys else duration_s
+    else:
+        remux_start = prev_start_keys[-1] if prev_start_keys else 0.0
+
+    if req_end >= duration_s:
+        remux_end = duration_s
+    elif end_keyframe_mode == "inside":
+        remux_end = prev_end_keys[-1] if prev_end_keys else 0.0
+    else:
+        remux_end = next_end_keys[0] if next_end_keys else duration_s
+
+    remux_start = max(0.0, min(remux_start, duration_s))
+    remux_end = max(remux_start, min(remux_end, duration_s))
+    if remux_end <= remux_start and req_end > req_start:
+        raise RuntimeError(
+            "No keyframe-safe content remains after applying "
+            f"start_keyframe_mode={start_keyframe_mode!r}, end_keyframe_mode={end_keyframe_mode!r} "
+            f"to requested clip {req_start:.3f}-{req_end:.3f}s"
+        )
+    return KeyframeAlignedClip(
+        requested_start_s=req_start,
+        requested_end_s=req_end,
+        remux_start_s=remux_start,
+        remux_end_s=remux_end,
+        padded_head_s=max(0.0, req_start - remux_start),
+        padded_tail_s=max(0.0, remux_end - req_end),
+    )
+
+
+def remux_clip_lossless(
+    input_path: str,
+    output_path: str,
+    *,
+    start_s: float,
+    end_s: float,
+    align_to_keyframes: bool = True,
+    start_keyframe_mode: str = "cover",
+    end_keyframe_mode: str = "cover",
+    overwrite: bool = True,
+) -> KeyframeAlignedClip:
+    input_path = str(input_path)
+    output_path = str(output_path)
+    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
+    aligned = align_clip_to_keyframes(
+        input_path,
+        start_s=start_s,
+        end_s=end_s,
+        start_keyframe_mode=start_keyframe_mode,
+        end_keyframe_mode=end_keyframe_mode,
+    ) if align_to_keyframes else KeyframeAlignedClip(
+        requested_start_s=max(0.0, float(start_s)),
+        requested_end_s=max(0.0, float(end_s)),
+        remux_start_s=max(0.0, float(start_s)),
+        remux_end_s=max(0.0, float(end_s)),
+        padded_head_s=0.0,
+        padded_tail_s=0.0,
+    )
+    cmd = [
+        "ffmpeg",
+        "-hide_banner",
+        "-nostdin",
+        "-y" if overwrite else "-n",
+        "-ss",
+        f"{aligned.remux_start_s:.3f}",
+        "-to",
+        f"{aligned.remux_end_s:.3f}",
+        "-i",
+        input_path,
+        "-map",
+        "0",
+        "-c",
+        "copy",
+        "-avoid_negative_ts",
+        "make_zero",
+        output_path,
+    ]
+    proc = _run_subprocess(cmd)
+    if proc.returncode != 0:
+        raise RuntimeError(f"ffmpeg remux failed for {input_path}:\n{proc.stderr}")
+    return aligned
+
+
+def concat_clips_lossless(
+    input_paths: list[str],
+    output_path: str,
+    *,
+    overwrite: bool = True,
+) -> None:
+    if not input_paths:
+        raise ValueError("concat_clips_lossless requires at least one input path")
+    os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="video_edit_concat_") as tmp_dir:
+        list_path = Path(tmp_dir) / "concat_list.txt"
+        with list_path.open("w", encoding="utf-8") as fh:
+            for path in input_paths:
+                safe_path = str(Path(path).resolve()).replace("'", "'\\''")
+                fh.write(f"file '{safe_path}'\n")
+        cmd = [
+            "ffmpeg",
+            "-hide_banner",
+            "-nostdin",
+            "-y" if overwrite else "-n",
+            "-f",
+            "concat",
+            "-safe",
+            "0",
+            "-i",
+            str(list_path),
+            "-c",
+            "copy",
+            output_path,
+        ]
+        proc = _run_subprocess(cmd)
+        if proc.returncode != 0:
+            raise RuntimeError(f"ffmpeg concat failed for {output_path}:\n{proc.stderr}")
