@@ -22,6 +22,8 @@ def iter_pair_results(
     seconds is the time the pair took, or None when a pool evaluated it.
     votes is -1 for a pair skipped for lack of memory.
     """
+    # Report rows follow this order, so it must not depend on which worker finishes first.
+    pairs = sorted(pairs)
     use_pool = workers > 1 and len(pairs) > 0
     if use_pool:
         spawn_ok, launch_desc = spawn_pool_supported_in_this_launch()
@@ -39,7 +41,7 @@ def iter_pair_results(
             initializer=init_pair_worker,
             initargs=(entries, params),
         ) as pool:
-            for result in pool.imap_unordered(eval_pair_worker, pairs, chunksize=chunksize):
+            for result in pool.imap(eval_pair_worker, pairs, chunksize=chunksize):
                 yield result, None
         return
     init_pair_worker(entries, params)

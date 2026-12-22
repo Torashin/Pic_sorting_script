@@ -1,22 +1,13 @@
 """Hash matching: candidate lookup, self-repeats, smoothing and segments."""
 
-import random
 import unittest
 
 import numpy as np
+from find_helpers import noise, timed
 
 from dedupe.pair_match import audio_match_offset
 from dedupe.self_repeat import detect_self_repeat_segments_from_timeline_hashes
 from dedupe.timeline_segments import gaussian_smooth_1d, segments_from_matches
-
-
-def noise(count, bits, seed=1):
-    rng = random.Random(seed)
-    return [rng.getrandbits(bits) for _ in range(count)]
-
-
-def timed(hashes):
-    return [(float(i), h) for i, h in enumerate(hashes)]
 
 
 class CandidateLookupTests(unittest.TestCase):
