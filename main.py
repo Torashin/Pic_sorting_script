@@ -110,6 +110,11 @@ class PicSortingScriptGUI:
     def start_process(self, values):
         sourcedir = values['-sourcedir-']
         destdir = values['-destdir-']
+        # An empty destination would sort into the root of the current drive.
+        if not os.path.isdir(sourcedir) or not destdir.strip():
+            self.notice = 'Choose an existing source folder and a destination folder'
+            self.update_status()
+            return
         options = SortOptions(
             movefiles=values['-move-'],
             rename=values['-generate-'],
@@ -142,21 +147,14 @@ class PicSortingScriptGUI:
 
 
     def stop_process(self):
-        self.stop_event.set()  # Signal the thread to stop
-        self.process_thread.join()  # Wait for the thread to finish
-
-        # Set flags
-        self.is_running = False
-        self.stop_event.clear()  # Clear the stop event
-
-        # Update button states
-        self.window['-go-'].update(visible=True)
-        self.window['-stop-'].update(visible=False)
+        # Not joined: files in progress can take minutes. finish_run follows.
+        self.stop_event.set()
 
 
     def finish_run(self):
         self.is_running = False
         self.finish_event.clear()
+        self.stop_event.clear()
         # Update button states
         self.window['-go-'].update(visible=True)
         self.window['-stop-'].update(visible=False)
@@ -171,6 +169,10 @@ class PicSortingScriptGUI:
             self.update_status()
             event, values = self.window.read(timeout=100)  # Increase the timeout for smoother status bar updates
             if event == sg.WIN_CLOSED:
+                # Otherwise a Move would carry on with no window.
+                if self.is_running:
+                    self.stop_process()
+                    self.process_thread.join()
                 break
             elif event == '-go-':
                 if not self.is_running:
