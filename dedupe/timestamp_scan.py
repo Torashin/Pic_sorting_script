@@ -8,6 +8,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from dedupe.cpu import auto_worker_count
 from dedupe.hash_store import VideoHashStore
 from dedupe.report_files import export_excel, open_excel_file
 from dedupe.settings import (
@@ -126,8 +127,7 @@ def _collect_tasks(directories: list[str]) -> list[tuple[str, int]]:
 
 def _pipeline_settings(workers: int, step_s: float, frame_w: int, frame_h: int) -> ScanSettings:
     if workers <= 0:
-        auto_workers = max(1, (os.cpu_count() or 1) - 1)
-        workers = min(auto_workers, max(1, int(TIMESTAMP_SCAN_WORKERS_AUTO_MAX)))
+        workers = auto_worker_count(TIMESTAMP_SCAN_WORKERS_AUTO_MAX)
     workers = int(workers)
     print(f"[timestamps] workers: {workers}", flush=True)
     print(
