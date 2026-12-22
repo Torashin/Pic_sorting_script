@@ -10,7 +10,7 @@ import openpyxl
 
 from dedupe.report_files import WorkbookChanged, file_state, replace_workbook
 from dedupe.workbook_state import EDIT_PLAN_SHEET_COLUMNS
-from workflow.cells import path_key, safe_text
+from workflow.cells import coerce_seconds, path_key, safe_text
 
 USER_EDIT_HEADERS = {"notes", "proposed_new_name", "proposed_output_name"}
 # A file's own name, next to the column holding its path.
@@ -52,14 +52,18 @@ class _Renamed:
     """Looks every cell up once, against the names from before the run."""
 
     def __init__(self, renamed: list[dict[str, object]], workbooks):
-        self.paths = {path_key(row["source_path"]): str(row["target_path"]) for row in renamed}
+        self.paths: dict[str, str] = {}
+        for row in renamed:  # in the order they were done, so a file renamed twice gets its last name
+            source, target = path_key(row["source_path"]), str(row["target_path"])
+            self.paths |= {old: target for old, new in self.paths.items() if path_key(new) == source}
+            self.paths[source] = target
         files: dict[str, set[str]] = {}
         known = [str(row["source_path"]) for row in renamed]
         known += [v for wb in workbooks for ws in wb.worksheets for values in ws.values for v in values if _is_path(v)]
         for path in known:
             files.setdefault(os.path.normcase(Path(path).name), set()).add(path_key(path))
         self.names = {
-            Path(str(row["source_path"])).name: Path(str(row["target_path"])).name
+            Path(str(row["source_path"])).name: Path(self.paths[path_key(row["source_path"])]).name
             for row in renamed
             if len(files[os.path.normcase(Path(str(row["source_path"])).name)]) == 1
         }
@@ -101,7 +105,7 @@ class _Renamed:
         return changed
 
 
-def _result_row(wb, result: dict[str, object]):
+def _result_row(wb, result: dict[str, object], path_now: object):
     """The sheet, row number and header map a result came from. None if that row holds another file now."""
     sheet_name = safe_text(result.get("sheet"))
     row_idx = int(result.get("row") or 0)
@@ -112,9 +116,14 @@ def _result_row(wb, result: dict[str, object]):
     # The user may have sorted or added rows while a long run was going on.
     column = headers.get("file_path") or headers.get("source_file_path")
     path = ws.cell(row=row_idx, column=column).value if column else None
-    expected = result["target_path"] if result["status"] == "renamed" else result["source_path"]
-    if _is_path(path) and path_key(path) != path_key(str(expected)):
-        print(f"[workflow] {sheet_name} row {row_idx} is not {expected} any more, so it was not marked done.", flush=True)
+    moved = _is_path(path) and path_key(path) != path_key(str(path_now))
+    for header, wanted in (("segment_start_s", result.get("start_s")), ("segment_end_s", result.get("end_s"))):
+        # "start", "end" and formulas have no number to compare.
+        found = coerce_seconds(ws.cell(row=row_idx, column=headers[header]).value) if header in headers else None
+        moved = moved or (found is not None and wanted is not None and abs(found - wanted) > 0.1)
+    if moved:
+        print(f"[workflow] {sheet_name} row {row_idx} has changed since the run started, so it was not marked done. "
+              f"It was {path_now}.", flush=True)
         return None
     return ws, row_idx, headers
 
@@ -136,11 +145,12 @@ def update_after_renames(workbook_path: str, results: list[dict[str, object]]) -
     def follow_and_mark_done(wb: openpyxl.Workbook) -> bool:
         follow.apply(wb)
         for row in renamed:
-            found = _result_row(wb, row)
+            path_now = follow.paths[path_key(row["source_path"])]
+            found = _result_row(wb, row, path_now)
             if found:
                 _set_cell(*found, "execution_status", "done")
-                _set_cell(*found, "file_path", str(row["target_path"]))
-                _set_cell(*found, "file_name", Path(str(row["target_path"])).name)
+                _set_cell(*found, "file_path", path_now)
+                _set_cell(*found, "file_name", Path(path_now).name)
         return True
 
     failures: list[Exception] = []
@@ -163,7 +173,7 @@ def mark_done(workbook_path: str, results: list[dict[str, object]], status: str)
 
     def change(wb: openpyxl.Workbook) -> bool:
         for row in finished:
-            found = _result_row(wb, row)
+            found = _result_row(wb, row, row["source_path"])
             if found:
                 _set_cell(*found, "execution_status", "done")
         return True

@@ -3,6 +3,7 @@
 import datetime
 import io
 import re
+import subprocess
 import unittest
 import zipfile
 from contextlib import redirect_stdout
@@ -12,6 +13,7 @@ from unittest import mock
 import video_rename_remux as rr
 
 from test_workflow_support import WorkflowCase, make_clip, needs_ffmpeg
+from workflow import execute
 from workflow.media import ffprobe_stream_signatures
 
 
@@ -97,10 +99,11 @@ class RowReadingTests(WorkflowCase):
             {**row, "segment_start_s": 2, "segment_end_s": 1},
             {**row, "segment_start_s": "soon"},
             {**row, "segment_start_s": datetime.timedelta(days=5), "segment_end_s": datetime.timedelta(days=6)},
+            {**row, "segment_end_s": 60},
             {**row, "segment_start_s": "0:01", "segment_end_s": "0:02", "proposed_output_name": "short"},
         ])
         _, payload, _ = self.run_workflow(mode="remux", apply=False)
-        self.assertEqual(statuses(payload, "remux"), ["invalid_row"] * 3 + ["planned"])
+        self.assertEqual(statuses(payload, "remux"), ["invalid_row"] * 4 + ["planned"])
 
 
 @needs_ffmpeg
@@ -113,6 +116,55 @@ class OutputTests(WorkflowCase):
         self.run_workflow(mode="edit")
         kinds = [s["codec_type"] for s in ffprobe_stream_signatures(str(self.out / "joined.mkv"))]
         self.assertEqual(kinds, ["video", "audio", "audio"])
+
+    def test_one_part_edit_has_the_container_its_name_says(self):
+        source = make_clip(self.root / "tape.mkv")
+        self.workbook(Edit_Plan=[{"execution_status": "run", "output_name": "one.mp4", "source_file_path": source,
+                                  "segment_start_s": 0, "segment_end_s": 1}])
+        _, payload, _ = self.run_workflow(mode="edit")
+        self.assertEqual(statuses(payload, "edit"), ["edited"])
+        self.assertEqual((self.out / "one.mp4").read_bytes()[4:8], b"ftyp")
+
+    def test_same_named_tapes_in_two_folders_are_not_joined(self):
+        rows = [{"execution_status": "run", "segment_start_s": 0, "segment_end_s": 1,
+                 "source_file_path": make_clip(self.root / folder / "t.mkv", audio=0)} for folder in self.folders("A", "B")]
+        self.workbook(Edit_Plan=rows)
+        _, payload, _ = self.run_workflow(mode="edit")
+        self.assertEqual(statuses(payload, "edit"), ["invalid_row"] * 2)
+
+    def test_unlike_videos_with_accented_titles_are_not_joined(self):
+        rows = []
+        for name, codec in (("a.mkv", "libx264"), ("b.mkv", "mpeg2video")):
+            plain, titled = make_clip(self.root / f"plain_{name}", codec=codec, audio=0), self.root / name
+            subprocess.run(["ffmpeg", "-v", "error", "-i", plain, "-c", "copy", "-metadata:s:v:0", "title=Álbum",
+                            str(titled)], check=True, timeout=30)
+            rows.append({"execution_status": "run", "output_name": "joined", "source_file_path": str(titled),
+                         "segment_start_s": 0, "segment_end_s": 1})
+        self.workbook(Edit_Plan=rows)
+        _, payload, _ = self.run_workflow(mode="edit")
+        self.assertEqual(statuses(payload, "edit"), ["codec_mismatch"] * 2)
+
+    def test_sorting_the_sheet_during_a_run_marks_no_other_row(self):
+        source = make_clip(self.root / "tape.mkv", audio=0)
+        rows = [{"execution_status": status, "source_file_path": source, "proposed_output_name": name,
+                 "segment_start_s": start, "segment_end_s": start + 1}
+                for status, name, start in (("run", "x", 0), ("", "y", 1))]
+        self.workbook(Remux_Plan=rows)
+        cut = execute.remux_clip_lossless
+
+        def cut_while_sorting(*args, **options):
+            self.workbook(Remux_Plan=rows[::-1])
+            return cut(*args, **options)
+
+        with mock.patch.object(execute, "remux_clip_lossless", cut_while_sorting):
+            _, _, printed = self.run_workflow(mode="remux")
+        self.assertNotIn("done", [row["execution_status"] for row in self.rows("Remux_Plan")])
+        self.assertIn("has changed since", printed)
+
+    def folders(self, *names):
+        for name in names:
+            (self.root / name).mkdir()
+        return names
 
     def test_two_rows_may_not_share_an_output_or_overwrite_a_source(self):
         source = make_clip(self.root / "tape.mkv", audio=0)
@@ -137,6 +189,12 @@ class NamingAndRunTests(WorkflowCase):
         _, payload, _ = self.run_workflow(mode="rename")
         self.assertEqual([Path(r["target_path"]).name for r in payload["rename_results"]],
                          ["Xmas 12.05.1998.mkv", "b2.MP4"])
+
+    def test_a_name_with_nothing_usable_in_it_is_refused(self):
+        self.workbook(Rename_Queue=[
+            {"execution_status": "run", "proposed_new_name": "...", "file_path": self.file("a.mkv")}])
+        _, payload, _ = self.run_workflow(mode="rename")
+        self.assertEqual(statuses(payload, "rename"), ["invalid_row"])
 
     def test_a_drive_root_map_redirects_rows_and_unmapped_rows_are_refused(self):
         copy = self.file("copy/a.mkv")

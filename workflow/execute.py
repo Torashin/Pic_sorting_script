@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import functools
 import os
-import shutil
 import tempfile
 from dataclasses import asdict
 from pathlib import Path
@@ -49,42 +48,45 @@ def execute_rename_actions(
         key = path_key(str(path))
         return key in taken or (key not in freed and path.exists())
 
-    for action in actions:
-        status = "planned"
-        message = ""
-        source = Path(action.source_path)
-        target = Path(action.target_path)
-        if action.problem:
-            status, message = "invalid_row", action.problem
-        elif not exists(source):
-            status = "missing_source"
-            message = "source file does not exist"
-        elif str(source) == str(target):
-            status = "noop"
-            message = "source already has target name"
-        elif path_key(str(source)) != path_key(str(target)) and exists(target):
-            status = "target_exists"
-            message = "target already exists (a rename never overwrites)"
-        elif apply_changes:
-            try:
-                status, message = _rename(vhs, source, target)
-            except OSError as exc:
-                status, message = "error", str(exc)
-        if status in {"planned", "renamed"}:
-            freed.add(path_key(str(source)))
-            taken.discard(path_key(str(source)))
-            freed.discard(path_key(str(target)))
-            taken.add(path_key(str(target)))
-        results.append({
-            "sheet": action.sheet_name,
-            "row": action.row_index,
-            "source_path": action.source_path,
-            "target_path": action.target_path,
-            "status": status,
-            "message": message,
-        })
-    if vhs is not None:
-        vhs.save_if_dirty()
+    try:
+        for action in actions:
+            status = "planned"
+            message = ""
+            source = Path(action.source_path)
+            target = Path(action.target_path)
+            if action.problem:
+                status, message = "invalid_row", action.problem
+            elif not exists(source):
+                status = "missing_source"
+                message = "source file does not exist"
+            elif str(source) == str(target):
+                status = "noop"
+                message = "source already has target name"
+            elif path_key(str(source)) != path_key(str(target)) and exists(target):
+                status = "target_exists"
+                message = "target already exists (a rename never overwrites)"
+            elif apply_changes:
+                try:
+                    status, message = _rename(vhs, source, target)
+                except OSError as exc:
+                    status, message = "error", str(exc)
+            if status in {"planned", "renamed"}:
+                freed.add(path_key(str(source)))
+                taken.discard(path_key(str(source)))
+                freed.discard(path_key(str(target)))
+                taken.add(path_key(str(target)))
+            results.append({
+                "sheet": action.sheet_name,
+                "row": action.row_index,
+                "source_path": action.source_path,
+                "target_path": action.target_path,
+                "status": status,
+                "message": message,
+            })
+    finally:
+        # Also after Ctrl+C: the files renamed so far have their new names.
+        if vhs is not None:
+            vhs.save_if_dirty()
 
 
 def _rename(vhs: VideoHashStore, source: Path, target: Path) -> tuple[str, str]:
@@ -194,16 +196,16 @@ def _signature_mismatch(source_paths: list[str]) -> str:
 
 
 def _build_edit(parts: list[EditAction], target: Path, aligned: list[KeyframeAlignedClip]) -> None:
+    if len(parts) == 1:
+        aligned.append(_write_whole(target, functools.partial(_cut, parts[0])))
+        return
     with tempfile.TemporaryDirectory(prefix="video_edit_parts_") as tmp_dir:
         cut_paths: list[str] = []
         for idx, action in enumerate(parts, start=1):
             part_path = str(Path(tmp_dir) / f"part_{idx:03d}.mkv")
             aligned.append(_cut(action, part_path))
             cut_paths.append(part_path)
-        if len(cut_paths) == 1:
-            _write_whole(target, lambda path: shutil.move(cut_paths[0], path))
-        else:
-            _write_whole(target, lambda path: concat_clips_lossless(cut_paths, str(path)))
+        _write_whole(target, lambda path: concat_clips_lossless(cut_paths, str(path)))
 
 
 def execute_edit_actions(

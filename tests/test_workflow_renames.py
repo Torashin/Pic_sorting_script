@@ -53,6 +53,13 @@ class RenameRecordTests(WorkflowCase):
         self.assertEqual((rows[0]["notes"], rows[0]["file_path"], rows[0]["execution_status"]), ("typed", other, None))
         self.assertEqual(Path(rows[1]["file_path"]).name, "new.mkv")
 
+    def test_a_file_renamed_twice_in_one_run_is_recorded_under_its_last_name(self):
+        a, b = self.file("a.mkv"), str(self.root / "b.mkv")
+        self.workbook(Rename_Queue=[queue_row(a, "b"), queue_row(b, "c")], Remux_Plan=[{"source_file_path": a}])
+        self.run_workflow(mode="rename")
+        self.assertEqual({Path(row["file_path"]).name for row in self.rows("Rename_Queue")}, {"c.mkv"})
+        self.assertEqual(Path(self.rows("Remux_Plan")[0]["source_file_path"]).name, "c.mkv")
+
     def test_names_shared_between_folders_are_left_alone(self):
         one, two = self.file("A/t.mkv"), self.file("B/t.mkv")
         self.workbook(Rename_Queue=[queue_row(one, "new")],

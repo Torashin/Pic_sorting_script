@@ -19,6 +19,7 @@ from workflow.sheets import SheetRow
 
 RENAME_SHEETS = ["Rename_Queue", "Rename_Done"]
 UNMAPPED = "the source path is not under any --path-map prefix"
+MAX_PAST_END_S = 5.0  # scans round, and containers disagree about lengths
 TIME_HEADERS = ("segment_start_s", "segment_end_s", "start_keyframe_mode", "end_keyframe_mode")
 
 
@@ -48,7 +49,6 @@ class RemuxAction:
 @dataclass
 class EditAction(RemuxAction):
     edit_group: str = ""
-    part_index: int = 0
 
 
 @dataclass
@@ -102,7 +102,10 @@ def collect_rename_actions(
         target_path = ""
         if not problem:
             base_name, ext = split_ext(proposed, Path(source_path).suffix or ".mkv")
-            target_path = str(Path(mapped_source).with_name(base_name + ext))
+            if base_name:
+                target_path = str(Path(mapped_source).with_name(base_name + ext))
+            else:
+                problem = f"proposed_new_name {proposed!r} is not a usable file name"
         actions.append(RenameAction(row.sheet, row.index, mapped_source, target_path, problem))
     return actions
 
@@ -169,6 +172,10 @@ class _SegmentReader:
             return start, end, "segment_end_s is not after segment_start_s"
         if duration is not None and start >= duration:
             return start, end, f"segment_start_s {start:g} is past the end of the video ({duration:g}s)"
+        if duration is not None and end > duration + MAX_PAST_END_S:
+            # A damaged copy can be shorter than the tape that was scanned.
+            return start, end, (f"segment_end_s {end:g} is past the end of the video ({duration:g}s). Check that the "
+                                'file is complete, or write "end"')
         return start, end, ""
 
 
@@ -210,7 +217,8 @@ def _edit_groups(rows: list[SheetRow]) -> list[list[SheetRow]]:
         if row.text("edit_group"):
             key = ("group", row.text("edit_group"))
         else:
-            key = ("name", row.text("output_name") or Path(row.text("source_file_path")).stem or f"row {row.index}")
+            source = row.text("source_file_path")
+            key = ("name", row.text("output_name") or (path_key(source) if source else f"row {row.index}"))
         groups.setdefault(key, []).append(row)
     out: list[list[SheetRow]] = []
     for members in groups.values():
@@ -258,9 +266,11 @@ def collect_edit_actions(
             continue
         members = sorted(members, key=lambda r: (_part_index(r) or 0, r.index))
         group = members[0].text("edit_group")
+        shared = members[0].text("output_name") or path_key(members[0].text("source_file_path"))
         parts: list[EditAction] = []
         for row in members:
-            part = EditAction(**vars(reader.action(row)), edit_group=group, part_index=int(_part_index(row) or 0))
+            # Without a group, what the rows share tells this edit from another with the same output.
+            part = EditAction(**vars(reader.action(row)), edit_group=group or shared)
             part.problem = part.problem or row.why_unreadable("output_name", "edit_group", "part_index")
             if not part.problem and _part_index(row) is None:
                 part.problem = f"cannot read part_index {row.text('part_index')!r}"

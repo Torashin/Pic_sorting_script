@@ -25,10 +25,7 @@ def coerce_seconds(value: object) -> float | None:
     if isinstance(value, bool):
         return None
     if hasattr(value, "total_seconds"):
-        try:
-            return float(value.total_seconds())
-        except Exception:
-            return None
+        return float(value.total_seconds())
     if isinstance(value, (int, float)):
         if math.isnan(float(value)):
             return None

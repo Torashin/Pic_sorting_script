@@ -37,11 +37,13 @@ The sorter reads up to four dates for each file: its metadata, the file date, th
 | Destination folder | What goes there |
 |---|---|
 | `YYYY-MM/` | Files with a date the sorter trusts |
-| `Duplicates/` | Files with the same name and date folder as one already sorted, and the same bytes or the same picture and metadata |
+| `Duplicates/` | Files whose name is taken by a file with the same bytes, or with matching metadata and exactly the same picture or video data |
 | `Couldn't Sort/` | Files with no trustworthy date |
 | `Unsupported/` | Files that are not `.jpg`, `.jpeg`, `.heic`, `.png`, `.mov`, `.mp4`, `.m4v`, `.mpg` or `.avi` |
 
 An existing file is never overwritten. A different file with the same name gets a number, such as `IMG_1 (2).jpg`. Files that failed are listed when the run ends.
+
+With *Update metadata date* on, formats ExifTool cannot write, such as `.avi`, are listed as failed.
 
 `photos/tools.py` has extra helpers to run from Python, such as converting HEIC to JPEG.
 
@@ -86,7 +88,7 @@ Automatic worker counts leave one processor core free, so the computer stays usa
 
 To mark a row for step 4, put `run` in `execution_status`. A rebuild keeps what you typed.
 
-The matching is an estimate. Gaps between two matched stretches can be counted as matched, and an A tape that is at least 97% covered has no stretches listed. Watch a tape before you delete it.
+The matching is an estimate. Gaps between two matched stretches can be counted as matched. A silent stretch at the end of a tape is treated as blank and is not compared. An A tape that is at least 97% covered has no stretches listed. Watch a tape before you delete it.
 
 ### 4. Rename and cut
 
@@ -102,6 +104,8 @@ Then add `--apply` to do it. With no arguments at all, the script uses `local_se
 - `--include-short` adds the `Remux_Short` rows.
 - Cut files go to `Other/remux_output/`. The source tapes are not changed.
 - Cuts can only start on a keyframe, so an output may begin slightly before the time you gave.
+- Joined clips can show a few wrong frames at the join. That is the price of not re-encoding.
+- For a clip that runs to the end of a tape, write `end` in `segment_end_s`.
 - Each applied run writes a record of old and new names to `reports/`.
 - The exit code is 1 if any row failed.
 

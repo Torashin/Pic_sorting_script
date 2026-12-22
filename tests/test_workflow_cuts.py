@@ -2,6 +2,7 @@
 
 import math
 import unittest
+from pathlib import Path
 
 from test_workflow_support import WorkflowCase, frame_numbers, make_clip, needs_ffmpeg
 from workflow.media import remux_clip_lossless
@@ -46,6 +47,20 @@ class CutTests(WorkflowCase):
                 with self.subTest(source=ext, start=start):
                     remux_clip_lossless(source, str(out), start_s=start, end_s=end)
                     self.assertEqual(frame_numbers(out), list(range(int(start * 25), int(end * 25))))
+
+    def test_damaged_source_is_an_error(self):
+        source = Path(make_clip(self.root / "s.mkv", frames=300))
+        source.write_bytes(source.read_bytes()[:source.stat().st_size // 2])
+        with self.assertRaisesRegex(RuntimeError, "damaged"):
+            remux_clip_lossless(str(source), str(self.root / "o.mkv"), start_s=1.0, end_s=9.0)
+
+    def test_the_end_of_a_joined_file_whose_timestamps_start_again(self):
+        half = Path(make_clip(self.root / "half.mpg", frames=90, codec="mpeg2video"))
+        joined = self.root / "joined.mpg"
+        joined.write_bytes(half.read_bytes() * 2)
+        out = self.root / "o.mkv"
+        remux_clip_lossless(str(joined), str(out), start_s=0.0, end_s=1000.0)
+        self.assertEqual(len(frame_numbers(out)), len(frame_numbers(joined)))
 
 
 if __name__ == "__main__":

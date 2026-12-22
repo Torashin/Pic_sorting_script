@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import NamedTuple
 
+
 @dataclass(frozen=True)
 class KeyframeAlignedClip:
     requested_start_s: float
@@ -20,6 +21,7 @@ class KeyframeAlignedClip:
     padded_head_s: float
     padded_tail_s: float
     seek_s: float | None = None
+    to_end: bool = False
 
 
 def _run_subprocess(cmd: list[str]) -> subprocess.CompletedProcess:
@@ -28,7 +30,9 @@ def _run_subprocess(cmd: list[str]) -> subprocess.CompletedProcess:
         check=False,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        text=True,
+        # Stream titles are UTF-8, whatever the Windows code page is.
+        encoding="utf-8",
+        errors="replace",
     )
 
 
@@ -93,6 +97,8 @@ def ffprobe_stream_signatures(path: str) -> list[dict[str, object]]:
             "channel_layout": str(stream.get("channel_layout") or "") if codec_type == "audio" else "",
         }
         out.append(sig)
+    if not out:
+        raise RuntimeError(f"No streams found in {path}")
     return out
 
 
@@ -186,6 +192,7 @@ SEEK_NUDGES_S = (0.001, 0.15, -0.15, 0.3, 0.6, -0.5, -1.5, -5.0)
 
 
 END_MARGIN_S = 0.001
+MAX_MISSING_S = 1.0  # how much shorter than asked an output may be
 
 
 def _seek_for_keyframe(path: str, start_time: float, keys: list[VideoPacket], wanted: int) -> tuple[float | None, float]:
@@ -262,6 +269,7 @@ def align_clip_to_keyframes(
         padded_head_s=max(0.0, req_start - remux_start),
         padded_tail_s=max(0.0, remux_end - req_end),
         seek_s=seek_s,
+        to_end=remux_end >= duration_s,
     )
 
 
@@ -272,6 +280,9 @@ def remux_clip_lossless(input_path: str, output_path: str, **request) -> Keyfram
     os.makedirs(os.path.dirname(output_path) or ".", exist_ok=True)
     aligned = align_clip_to_keyframes(input_path, **request)
     seek = [] if aligned.seek_s is None else ["-ss", f"{aligned.seek_s:.6f}"]
+    # Without a margin, rounding lets in the keyframe at the end, which belongs to the next part.
+    # A joined file can start its timestamps again, and then -to would stop at the first end.
+    until = [] if aligned.to_end else ["-to", f"{aligned.remux_end_s - END_MARGIN_S:.6f}"]
     cmd = [
         "ffmpeg",
         "-hide_banner",
@@ -281,9 +292,7 @@ def remux_clip_lossless(input_path: str, output_path: str, **request) -> Keyfram
         "-fflags",
         "+genpts",
         *seek,
-        "-to",
-        # Without a margin, rounding lets in the keyframe at the end, which belongs to the next part.
-        f"{aligned.remux_end_s - END_MARGIN_S:.6f}",
+        *until,
         "-i",
         input_path,
         "-map",
@@ -297,6 +306,10 @@ def remux_clip_lossless(input_path: str, output_path: str, **request) -> Keyfram
     proc = _run_subprocess(cmd)
     if proc.returncode != 0:
         raise RuntimeError(f"ffmpeg remux failed for {input_path}:\n{proc.stderr}")
+    # ffmpeg reports success when it runs into a damaged part and stops.
+    wanted_s, got_s = aligned.remux_end_s - aligned.remux_start_s, ffprobe_duration_seconds(output_path)
+    if got_s < wanted_s - MAX_MISSING_S:
+        raise RuntimeError(f"Only {got_s:.1f}s of {wanted_s:.1f}s could be read from {input_path}. It may be damaged.")
     return aligned
 
 
