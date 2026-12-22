@@ -9,50 +9,23 @@ import numpy as np
 import pandas as pd
 
 from audio_processing import ffprobe_duration_seconds
+from dedupe import settings
 from dedupe.hash_store import VideoHashStore
 from dedupe.hashing import bytes_to_int64, filter_hash_seq
 from dedupe.pair_match import audio_match_offset, resolve_timeline_speed_search
 from dedupe.playable import READ_ERRORS
 from dedupe.report_files import replace_workbook, write_sheets
-from dedupe.settings import (
-    TIMELINE_BIN_S,
-    TIMELINE_BRUTE_MAX,
-    TIMELINE_DURATION_RATIO_MIN,
-    TIMELINE_ENABLE_SPEED_SWEEP,
-    TIMELINE_HAMMING_THRESH,
-    TIMELINE_LONG_OVERLAP_OVERRIDE_S,
-    TIMELINE_LONG_OVERLAP_VOTE_MULT,
-    TIMELINE_LSH_CHUNKS,
-    TIMELINE_MAX_BITCOUNT,
-    TIMELINE_MAX_CANDIDATES_PER_FRAME,
-    TIMELINE_MIN_BITCOUNT,
-    TIMELINE_MIN_FILTERED_FRAMES,
-    TIMELINE_MIN_OVERLAP_S,
-    TIMELINE_MIN_UNIQUE_RATIO,
-    TIMELINE_MIN_VOTES,
-    TIMELINE_MIN_VOTE_FRACTION,
-    TIMELINE_PEAK_MARGIN,
-    TIMELINE_PEAK_RATIO_MIN,
-    TIMELINE_RUN_GAP_MULT,
-    TIMELINE_SPEED_RATIO_FIXED,
-    TIMELINE_SPEED_RATIO_MAX,
-    TIMELINE_SPEED_RATIO_MIN,
-    TIMELINE_SPEED_STEPS,
-    TIMELINE_STEP_S,
-    TIMELINE_STRICT_HAMMING_THRESH,
-    TIMELINE_STRICT_MIN_OVERLAP_S,
-)
 from dedupe.text import format_duration_auto
 from dedupe.video_files import collect_video_tasks, normalize_path
 
 
 _BASELINE_GATES = {
-    "timeline_duration_ratio_min": TIMELINE_DURATION_RATIO_MIN,
-    "timeline_strict_min_overlap_s": TIMELINE_STRICT_MIN_OVERLAP_S,
-    "timeline_long_overlap_override_s": TIMELINE_LONG_OVERLAP_OVERRIDE_S,
-    "timeline_peak_ratio_min": TIMELINE_PEAK_RATIO_MIN,
-    "timeline_peak_margin": TIMELINE_PEAK_MARGIN,
-    "timeline_strict_hamming_thresh": TIMELINE_STRICT_HAMMING_THRESH,
+    "timeline_duration_ratio_min": settings.TIMELINE_DURATION_RATIO_MIN,
+    "timeline_strict_min_overlap_s": settings.TIMELINE_STRICT_MIN_OVERLAP_S,
+    "timeline_long_overlap_override_s": settings.TIMELINE_LONG_OVERLAP_OVERRIDE_S,
+    "timeline_peak_ratio_min": settings.TIMELINE_PEAK_RATIO_MIN,
+    "timeline_peak_margin": settings.TIMELINE_PEAK_MARGIN,
+    "timeline_strict_hamming_thresh": settings.TIMELINE_STRICT_HAMMING_THRESH,
 }
 
 
@@ -210,7 +183,7 @@ def _load_cached_entries_for_tuning(directories: list[str]) -> list[dict]:
             duration = 0.0
 
         try:
-            timeline_bytes, _trim = vhs.get_timeline(path, step_s=TIMELINE_STEP_S)
+            timeline_bytes, _trim = vhs.get_timeline(path, step_s=settings.TIMELINE_STEP_S)
         except READ_ERRORS as e:
             print(f"[tune] warning: leaving out {path}, which cannot be read: {e}", flush=True)
             continue
@@ -218,14 +191,14 @@ def _load_cached_entries_for_tuning(directories: list[str]) -> list[dict]:
         seq, seq_compact = (
             filter_hash_seq(
                 seq_raw,
-                min_bitcount=TIMELINE_MIN_BITCOUNT,
-                max_bitcount=TIMELINE_MAX_BITCOUNT,
+                min_bitcount=settings.TIMELINE_MIN_BITCOUNT,
+                max_bitcount=settings.TIMELINE_MAX_BITCOUNT,
                 collapse_runs=collapse_runs,
             )
             for collapse_runs in (False, True)
         )
         unique_ratio = len({h for _t, h in seq_compact}) / max(1, len(seq_compact))
-        if len(seq_compact) < TIMELINE_MIN_FILTERED_FRAMES or unique_ratio < TIMELINE_MIN_UNIQUE_RATIO:
+        if len(seq_compact) < settings.TIMELINE_MIN_FILTERED_FRAMES or unique_ratio < settings.TIMELINE_MIN_UNIQUE_RATIO:
             seq = []
         if seq:
             kept += 1
@@ -369,36 +342,36 @@ def _choose_best_tuning_combo(rows: list[dict]) -> dict:
     return max(eligible, key=lambda r: (r["recall"], r["score"], r["precision"]))
 
 
-def timeline_match_params(enable_speed_sweep: bool = TIMELINE_ENABLE_SPEED_SWEEP) -> dict:
+def timeline_match_params(enable_speed_sweep: bool = settings.TIMELINE_ENABLE_SPEED_SWEEP) -> dict:
     """Current settings as arguments for audio_match_offset on timeline hashes."""
     speed_ratio_min, speed_ratio_max, speed_steps = resolve_timeline_speed_search(
         enable_speed_sweep,
-        TIMELINE_SPEED_RATIO_MIN,
-        TIMELINE_SPEED_RATIO_MAX,
-        TIMELINE_SPEED_STEPS,
-        fixed_ratio=TIMELINE_SPEED_RATIO_FIXED,
+        settings.TIMELINE_SPEED_RATIO_MIN,
+        settings.TIMELINE_SPEED_RATIO_MAX,
+        settings.TIMELINE_SPEED_STEPS,
+        fixed_ratio=settings.TIMELINE_SPEED_RATIO_FIXED,
     )
     return {
         "total_bits": 64,
-        "hamming_thresh": TIMELINE_HAMMING_THRESH,
-        "bin_s": TIMELINE_BIN_S,
-        "min_votes": TIMELINE_MIN_VOTES,
-        "min_overlap_s": TIMELINE_MIN_OVERLAP_S,
-        "hop_s": TIMELINE_STEP_S,
-        "lsh_chunks": TIMELINE_LSH_CHUNKS,
-        "brute_limit": TIMELINE_BRUTE_MAX,
-        "strict_hamming_thresh": TIMELINE_STRICT_HAMMING_THRESH,
-        "strict_min_overlap_s": TIMELINE_STRICT_MIN_OVERLAP_S,
-        "min_vote_fraction": TIMELINE_MIN_VOTE_FRACTION,
-        "peak_ratio_min": TIMELINE_PEAK_RATIO_MIN,
-        "peak_margin": TIMELINE_PEAK_MARGIN,
+        "hamming_thresh": settings.TIMELINE_HAMMING_THRESH,
+        "bin_s": settings.TIMELINE_BIN_S,
+        "min_votes": settings.TIMELINE_MIN_VOTES,
+        "min_overlap_s": settings.TIMELINE_MIN_OVERLAP_S,
+        "hop_s": settings.TIMELINE_STEP_S,
+        "lsh_chunks": settings.TIMELINE_LSH_CHUNKS,
+        "brute_limit": settings.TIMELINE_BRUTE_MAX,
+        "strict_hamming_thresh": settings.TIMELINE_STRICT_HAMMING_THRESH,
+        "strict_min_overlap_s": settings.TIMELINE_STRICT_MIN_OVERLAP_S,
+        "min_vote_fraction": settings.TIMELINE_MIN_VOTE_FRACTION,
+        "peak_ratio_min": settings.TIMELINE_PEAK_RATIO_MIN,
+        "peak_margin": settings.TIMELINE_PEAK_MARGIN,
         "speed_ratio_min": speed_ratio_min,
         "speed_ratio_max": speed_ratio_max,
         "speed_steps": speed_steps,
-        "max_candidates_per_frame": TIMELINE_MAX_CANDIDATES_PER_FRAME,
-        "long_overlap_override_s": TIMELINE_LONG_OVERLAP_OVERRIDE_S,
-        "long_overlap_vote_mult": TIMELINE_LONG_OVERLAP_VOTE_MULT,
-        "run_gap_mult": TIMELINE_RUN_GAP_MULT,
+        "max_candidates_per_frame": settings.TIMELINE_MAX_CANDIDATES_PER_FRAME,
+        "long_overlap_override_s": settings.TIMELINE_LONG_OVERLAP_OVERRIDE_S,
+        "long_overlap_vote_mult": settings.TIMELINE_LONG_OVERLAP_VOTE_MULT,
+        "run_gap_mult": settings.TIMELINE_RUN_GAP_MULT,
     }
 
 
