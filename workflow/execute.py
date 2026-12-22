@@ -77,10 +77,8 @@ def _rename(vhs: VideoHashStore, source: Path, target: Path) -> tuple[str, str]:
     if target.exists():
         raise FileExistsError(f"Refusing to overwrite existing rename target: {target}")
     source.rename(target)
-    try:
-        moved = vhs.rename_path_key(str(source), str(target), overwrite_existing=False)
-    except KeyError as exc:
-        return "renamed", f"cache entry not moved: {exc}"
+    # Nothing was at the new name, so any cache entry under it is left over from a deleted file.
+    moved = vhs.rename_path_key(str(source), str(target), overwrite_existing=True)
     return "renamed", "cache entry moved" if moved else "no cache entry to move"
 
 
