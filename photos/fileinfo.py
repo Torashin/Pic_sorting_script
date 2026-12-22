@@ -200,7 +200,8 @@ class FileObject:
         if not self._image_hash:
             try:
                 with Image.open(self.abs_path) as img:  # Open the image file
-                    self._image_hash = imagehash.average_hash(img)  # Pass the Image object
+                    # 16x16, because an 8x8 hash is the same for two shots of a burst.
+                    self._image_hash = imagehash.phash(img, hash_size=16)
             except Exception as e:
                 print(f"Error processing image hash for {self.abs_path}: {e}")
                 self._image_hash = None  # Handle errors gracefully

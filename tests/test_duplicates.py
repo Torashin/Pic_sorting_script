@@ -4,6 +4,8 @@ import os
 import shutil
 import unittest
 
+from PIL import Image
+
 from photo_helpers import TempFolderTest, make_photo, names, set_modified
 from photos.sorting import bulkprocess
 
@@ -35,6 +37,18 @@ class DuplicateTest(TempFolderTest):
         set_modified(incoming, SAVED)
         result = self.sort_against(existing, incoming)
         self.assertEqual(result, ["2024-02/IMG_2.jpg", "Duplicates/2024-02/IMG_2.jpg"])
+
+    def test_two_shots_of_a_burst_are_both_kept(self):
+        shots = []
+        for name, x in (("a.jpg", 400), ("b.jpg", 430)):
+            scene = Image.radial_gradient("L").resize((1200, 900)).convert("RGB")
+            scene.paste((200, 20, 30), (x, 350, x + 90, 600))
+            exif = Image.Exif()
+            exif[36867] = "2024:02:19 12:00:00"
+            scene.save(self.root / name, exif=exif)
+            set_modified(self.root / name, SAVED)
+            shots.append(self.root / name)
+        self.assertEqual(self.sort_against(*shots), ["2024-02/IMG_2 (2).jpg", "2024-02/IMG_2.jpg"])
 
     def test_same_name_with_another_capture_time_is_kept(self):
         result = self.sort_against(self.photo("a.jpg", 1), self.photo("b.jpg", 1, "2024:02:20 12:00:00"))

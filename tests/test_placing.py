@@ -71,6 +71,14 @@ class PlacingTest(TempFolderTest):
         self.assertEqual(names(self.dest), [])
         self.assertEqual(names(self.source), ["IMG_5.jpg"])
 
+    def test_name_the_folder_listing_does_not_show_is_numbered(self):
+        stub_exiftool(self)
+        make_photo(self.source / "IMG_6.jpg", seed=1, modified=SAVED)
+        make_photo(self.dest / "2024-02" / "IMG_6.jpg", seed=2, modified=SAVED)
+        with mock.patch("os.listdir", return_value=[]):
+            bulkprocess(str(self.source), str(self.dest))
+        self.assertEqual(names(self.dest), ["2024-02/IMG_6 (2).jpg", "2024-02/IMG_6.jpg"])
+
     def test_sorting_a_folder_onto_itself_leaves_sorted_photos(self):
         stub_exiftool(self)
         make_photo(self.source / "2024-02" / "IMG_4.jpg", modified=SAVED)

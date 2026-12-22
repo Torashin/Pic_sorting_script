@@ -24,17 +24,13 @@ def get_list_of_files(directory, folder_depth=None, onerror=None):
 
 
 def case_insensitive_exists(path):
-        # Get the directory containing the file
-        directory, filename = os.path.split(path)
-        # List all files in the directory
-        files = os.listdir(directory)
-        # Convert the target filename to lowercase
-        filename_lower = filename.lower()
-        # Check if a file with the same lowercase filename exists
-        for file in files:
-            if file.lower() == filename_lower:
-                return directory + '/' + file
-        return False
+    directory, filename = os.path.split(path)
+    filename_lower = filename.lower()
+    for file in os.listdir(directory):
+        if file.lower() == filename_lower:
+            return directory + '/' + file
+    # Windows can treat two names as one that the comparison above does not, such as short 8.3 names.
+    return path if os.path.lexists(path) else False
 
 
 def update_file_meta_date(fileobj):
