@@ -23,13 +23,9 @@ def gaussian_smooth_1d(values: np.ndarray, sigma_bins: float) -> np.ndarray:
     if ksum <= 0.0:
         return values.astype(np.float64, copy=True)
     kernel /= ksum
-    out = np.convolve(values.astype(np.float64), kernel, mode="same")
-    # mode="same" returns the longer of the two lengths, so crop back when the kernel is wider.
-    n = int(values.size)
-    if out.size == n:
-        return out
-    start = int((out.size - n) // 2)
-    return out[start:start + n]
+    # Cropped from the full result: mode="same" is off by one when the kernel is wider than the signal.
+    out = np.convolve(values.astype(np.float64), kernel, mode="full")
+    return out[radius:radius + int(values.size)]
 
 
 def segments_from_matches(
@@ -37,7 +33,6 @@ def segments_from_matches(
     *,
     slope: float,
     offset: float,
-    expected_slope: float,
     step_s: float,
     run_gap_mult: float,
 ) -> list[tuple[float, float]]:
@@ -63,7 +58,7 @@ def segments_from_matches(
     prev_a, prev_b = pts[0]
     for t_a, t_b in pts[1:]:
         da = float(t_a - prev_a)
-        resid_db = abs(float(t_b - prev_b) - float(expected_slope * da))
+        resid_db = abs(float(t_b - prev_b) - float(slope * da))
         if not ((da <= gap_a) and (resid_db <= gap_resid)):
             segments.append((float(start_a), float(prev_a + step_s)))
             start_a = t_a

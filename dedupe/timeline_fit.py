@@ -54,7 +54,6 @@ class FitContext:
     loose_thresh: int
     strict_thresh: int
     align_tol_s: float
-    best_slope: float = 1.0
 
     def bin_of(self, t_a: float) -> int:
         return int(round(float(t_a) / max(1e-6, float(self.step_s))))
@@ -64,7 +63,6 @@ class FitContext:
             rows,
             slope=slope,
             offset=offset,
-            expected_slope=self.best_slope,
             step_s=self.step_s,
             run_gap_mult=self.run_gap_mult,
         )
@@ -387,7 +385,6 @@ def timeline_postfit_details(
         loose_thresh=loose_hamming_thresh,
         strict_thresh=strict_hamming_thresh,
         align_tol_s=max(float(step_s) * 2.0, float(bin_s) * 1.5, float(TIMELINE_POSTFIT_LOCAL_SEARCH_TOL_S)),
-        best_slope=float(best_line["slope"]),
     )
     primary = _evaluate_line(ctx, best_line, include_debug=return_debug)
     accepted, strict_a, strict_b, decisions = _add_alternate_lines(ctx, lines, primary)

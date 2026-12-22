@@ -60,6 +60,9 @@ def detect_self_repeat_segments_from_timeline_hashes(
     if int(max_seq_points) > 0 and len(seq) > int(max_seq_points):
         stride = max(1, int(math.ceil(len(seq) / float(max_seq_points))))
         seq = seq[::stride]
+        # One kept point now stands for stride samples: widen runs and expect fewer votes.
+        step_s = float(step_s) * stride
+        min_bin_votes = int(math.ceil(int(min_bin_votes) / stride))
 
     matches = [
         (float(t_a), float(t_b), hd)
