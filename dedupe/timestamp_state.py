@@ -21,7 +21,6 @@ class StageProgress:
     submitted: int = 0
     done: int = 0
     submit_finished: bool = False
-    committed: bool = False
 
     @property
     def complete(self) -> bool:
@@ -50,11 +49,18 @@ class FileScanState:
     burst_windows_used: int = 0
     burst_sampled_frames: int = 0
     failed: bool = False
+    committed: bool = False
 
     @property
-    def cacheable(self) -> bool:
-        """False when the result says more about a failed read than about the video."""
-        return not self.failed and self.data["status"] != "duration_unknown"
+    def needs_burst(self) -> bool:
+        return bool(self.data["burst_enabled"] and self.coarse_text_hit_times)
+
+    @property
+    def finished(self) -> bool:
+        """Every frame the scan wants has been read and OCR'd, so the result can be cached."""
+        if self.failed or not self.ready_for_io or not self.processed_keys:
+            return False
+        return self.stages["coarse"].complete and (not self.needs_burst or self.stages["burst"].complete)
 
     def merge(self, stage: str, rows: list[dict]) -> None:
         for row in rows:

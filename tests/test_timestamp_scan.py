@@ -65,5 +65,30 @@ class FailedScanTests(ScanTestCase):
         self.assertFalse(any(map(self.is_cached, self.videos)))
 
 
+class InterruptedScanTests(ScanTestCase):
+    def interrupt_when(self, video_name, call):
+        calls = []
+
+        def read(path, *args, **kwargs):
+            if path.endswith(video_name):
+                calls.append(path)
+                if len(calls) == call:
+                    raise KeyboardInterrupt
+            yield from read_frames(path, *args, **kwargs)
+
+        self.stub("dedupe.timestamp_pipeline.stream_bgr_frames_ffmpeg", side_effect=read)
+        with self.assertRaises(KeyboardInterrupt):
+            self.scan()
+
+    def test_finished_files_are_kept_and_unfinished_ones_are_not(self):
+        self.interrupt_when("tape_b.mkv", 1)
+        self.assertEqual([self.is_cached(v) for v in self.videos], [True, False])
+
+    def test_a_file_waiting_for_its_dense_pass_is_not_cached(self):
+        self.ocr_text = "12 MAY 1994"
+        self.interrupt_when("tape_a.mkv", 2)  # the second read of a file is its dense pass
+        self.assertEqual([self.is_cached(v) for v in self.videos], [False, False])
+
+
 if __name__ == "__main__":
     unittest.main()

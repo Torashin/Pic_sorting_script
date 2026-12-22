@@ -93,7 +93,10 @@ class TimestampPipeline:
         self.ocr_pool: concurrent.futures.ThreadPoolExecutor | None = None
 
     def run(self, tasks: list[tuple[str, int]]) -> list[dict]:
-        """Scan every (path, folder id) task, cache the results and return one report row per file."""
+        """
+        Scan every (path, folder id) task, cache the results and return one report row per file.
+        Each file is cached as soon as it is finished; an interrupt keeps those and re-raises.
+        """
         self.prep_total = len(tasks)
         with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, self.settings.workers)) as ocr_pool, \
                 concurrent.futures.ThreadPoolExecutor(max_workers=1) as prep_pool:
@@ -103,12 +106,12 @@ class TimestampPipeline:
                 self._plan_burst_windows()
                 self._run_burst()
             except KeyboardInterrupt:
-                print("[scan_timestamps] Interrupt received - saving completed timestamp progress.", flush=True)
+                print("[scan_timestamps] Interrupt received - saving finished files.", flush=True)
                 self._drain(timeout_s=0.0)
-                for path, _fid in self.order:
-                    for stage in ("coarse", "burst"):
-                        self._commit_if_complete(path, stage)
-        return self._finalize()
+                ocr_pool.shutdown(wait=False, cancel_futures=True)
+                self.vhs.save_if_dirty()
+                raise
+        return self._report_rows()
 
     def _run_coarse(self, prep_pool, tasks: list[tuple[str, int]]) -> None:
         """Read the coarse frames while the next file's state is prepared in the background."""
@@ -151,7 +154,7 @@ class TimestampPipeline:
                         continue
 
             st = future.result()
-            self._record_prepared(path, fid, st)
+            first_copy = self._record_prepared(path, fid, st)
             now = time.time()
             if (idx % prep_tick == 0) or (idx == self.prep_total) or ((now - last_prep_status_t) >= self.heartbeat_s):
                 elapsed = now - prep_t0
@@ -164,7 +167,7 @@ class TimestampPipeline:
                 )
                 last_prep_status_t = now
             prepared = submit_next_prep()
-            if not st.ready_for_io:
+            if not first_copy or not st.ready_for_io:
                 continue
 
             stats = self.stats["coarse"]
@@ -184,28 +187,31 @@ class TimestampPipeline:
                 limit_new_frames=st.coarse_target_frames,
             )
             st.stages["coarse"].submit_finished = True
-            self._commit_if_complete(path, "coarse")
+            self._commit_if_finished(path)
             self._drain()
         self._drain(wait_all=True)
 
-    def _record_prepared(self, path: str, fid: int, st: FileScanState) -> None:
-        self.states[path] = st
+    def _record_prepared(self, path: str, fid: int, st: FileScanState) -> bool:
+        """Note one task; False if overlapping folders already listed this file."""
         self.order.append((path, fid))
+        if path in self.states:
+            return False
+        self.states[path] = st
         if st.ready_for_io:
             self.coarse_files_total += 1
             self.estimated_frame_total += st.estimated_total_frames
             if st.data.get("burst_enabled", False):
                 self.burst_files_budget_total += 1
+        elif st.data["status"] == "empty_after_trim":
+            self._put(path, st.build_data())
+        return True
 
     def _plan_burst_windows(self) -> None:
         """Dense windows around the coarse frames that showed text."""
-        for path, _fid in self.order:
-            st = self.states[path]
-            if not st.ready_for_io or not st.data.get("burst_enabled", False):
+        for st in self.states.values():
+            if not st.ready_for_io or not st.needs_burst:
                 continue
             hits = sorted(set(round(float(t), 1) for t in st.coarse_text_hit_times))
-            if not hits:
-                continue
             st.burst_windows = build_timestamp_burst_windows(
                 hits,
                 scan_start_s=st.scan_start_s,
@@ -219,9 +225,8 @@ class TimestampPipeline:
         self.active_stage = "burst"
         print("[stage] timestamp pipeline: burst read -> OCR queue", flush=True)
         drain_every = max(1, int(TIMESTAMP_BURST_DRAIN_EVERY_WINDOWS))
-        for path, _fid in self.order:
-            st = self.states[path]
-            if not st.ready_for_io or not st.burst_windows:
+        for path, st in self.states.items():
+            if not st.ready_for_io or not st.needs_burst:
                 continue
             stats = self.stats["burst"]
             stats.files_read += 1
@@ -242,7 +247,7 @@ class TimestampPipeline:
                 if n % drain_every == 0:
                     self._drain()
             st.stages["burst"].submit_finished = True
-            self._commit_if_complete(path, "burst")
+            self._commit_if_finished(path)
             self._drain()
         self._drain(wait_all=True)
 
@@ -341,7 +346,7 @@ class TimestampPipeline:
             st.stages[stage].done += 1
             self.stats[stage].ocr_time_s += elapsed_s
             self.stats[stage].ocr_frames += len(rows)
-            self._commit_if_complete(path, stage)
+            self._commit_if_finished(path)
 
         self._heartbeat()
         self._autosave()
@@ -352,12 +357,11 @@ class TimestampPipeline:
             st.failed = True
             print(f"[warn] timestamp scan not cached ({Path(path).name}): {reason}", flush=True)
 
-    def _commit_if_complete(self, path: str, stage: str) -> None:
+    def _commit_if_finished(self, path: str) -> None:
         st = self.states[path]
-        progress = st.stages[stage]
-        if not st.ready_for_io or not st.cacheable or progress.committed or not progress.complete:
+        if st.committed or not st.finished:
             return
-        progress.committed = True
+        st.committed = True
         self._put(path, st.build_data())
         self._save()
 
@@ -401,14 +405,10 @@ class TimestampPipeline:
             flush=True,
         )
 
-    def _finalize(self) -> list[dict]:
+    def _report_rows(self) -> list[dict]:
         rows = []
         for path, fid in self.order:
-            st = self.states[path]
-            data = st.build_data()
-            if st.cacheable:
-                self._put(path, data)
-            rows.append(timestamp_scan_row_from_data(path, fid, data))
+            rows.append(timestamp_scan_row_from_data(path, fid, self.states[path].build_data()))
             self.progress.file_done()
             self._autosave()
         return rows
