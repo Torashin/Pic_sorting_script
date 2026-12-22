@@ -181,6 +181,46 @@ def collect_lsh_candidates(
     return list(picked)
 
 
+def iter_hash_matches(
+    seq_a: list[tuple[float, int]],
+    seq_b: list[tuple[float, int]],
+    *,
+    total_bits: int,
+    hamming_thresh: int,
+    lsh_chunks: int,
+    brute_limit: int | None,
+    max_candidates_per_frame: int | None,
+    later_only: bool = False,
+):
+    """
+    Yield (t_a, t_b, hamming) for every near-identical hash pair.
+    Small inputs are compared exhaustively, large ones through LSH buckets.
+    later_only is for matching a sequence with itself: each pair is visited once.
+    """
+    if brute_limit is not None and len(seq_a) * len(seq_b) <= brute_limit:
+        for i, (t_a, h_a) in enumerate(seq_a):
+            for t_b, h_b in (seq_b[i + 1:] if later_only else seq_b):
+                hd = (h_a ^ h_b).bit_count()
+                if hd <= hamming_thresh:
+                    yield t_a, t_b, hd
+        return
+    tables, chunk_size = build_audio_lsh(seq_b, total_bits, lsh_chunks)
+    for i, (t_a, h_a) in enumerate(seq_a):
+        for j in collect_lsh_candidates(
+            hash_value=h_a,
+            tables=tables,
+            chunk_size=chunk_size,
+            chunks=lsh_chunks,
+            max_candidates_per_frame=max_candidates_per_frame,
+        ):
+            if later_only and j <= i:
+                continue
+            t_b, h_b = seq_b[j]
+            hd = (h_a ^ h_b).bit_count()
+            if hd <= hamming_thresh:
+                yield t_a, t_b, hd
+
+
 def phash64_from_gray(gray: np.ndarray) -> bytes:
     # Input is already 3232 gray from FFmpeg
     g32 = gray.astype(np.float32)

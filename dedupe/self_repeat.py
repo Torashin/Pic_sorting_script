@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 
-from dedupe.hashing import build_audio_lsh, collect_lsh_candidates, hamming_int
+from dedupe.hashing import build_audio_lsh, collect_lsh_candidates, hamming_int, iter_hash_matches
 from dedupe.intervals import merge_intervals_simple
 from dedupe.settings import (
     TIMELINE_A_SELF_REPEAT_BIN_NEIGHBOR_BINS,
@@ -61,36 +61,20 @@ def detect_self_repeat_segments_from_timeline_hashes(
         stride = max(1, int(math.ceil(len(seq) / float(max_seq_points))))
         seq = seq[::stride]
 
-    matches: list[tuple[float, float, int]] = []
-    use_brute = bool(brute_limit is not None and (len(seq) * len(seq) <= int(brute_limit)))
-    if use_brute:
-        for i, (t_a, h_a) in enumerate(seq):
-            for j in range(i + 1, len(seq)):
-                t_b, h_b = seq[j]
-                if (float(t_b) - float(t_a)) < float(min_offset_s):
-                    continue
-                hd = hamming_int(h_a, h_b)
-                if hd <= hamming_thresh:
-                    matches.append((float(t_a), float(t_b), int(hd)))
-    else:
-        tables, chunk_size = build_audio_lsh(seq, total_bits, lsh_chunks)
-        for i, (t_a, h_a) in enumerate(seq):
-            cand_iter = collect_lsh_candidates(
-                hash_value=h_a,
-                tables=tables,
-                chunk_size=chunk_size,
-                chunks=lsh_chunks,
-                max_candidates_per_frame=max_candidates_per_frame,
-            )
-            for j in cand_iter:
-                if j <= i:
-                    continue
-                t_b, h_b = seq[j]
-                if (float(t_b) - float(t_a)) < float(min_offset_s):
-                    continue
-                hd = hamming_int(h_a, h_b)
-                if hd <= hamming_thresh:
-                    matches.append((float(t_a), float(t_b), int(hd)))
+    matches = [
+        (float(t_a), float(t_b), hd)
+        for t_a, t_b, hd in iter_hash_matches(
+            seq,
+            seq,
+            total_bits=total_bits,
+            hamming_thresh=hamming_thresh,
+            lsh_chunks=lsh_chunks,
+            brute_limit=brute_limit,
+            max_candidates_per_frame=max_candidates_per_frame,
+            later_only=True,
+        )
+        if (float(t_b) - float(t_a)) >= float(min_offset_s)
+    ]
     if not matches:
         return out
 
