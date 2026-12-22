@@ -10,6 +10,13 @@ from datetime import datetime
 import datefinder
 
 
+YEAR = r"(?:\d{4}|3[2-9]|[4-9]\d)"
+NUMERIC_DATE = re.compile(
+    rf"(?<!\d)(?:(?P<year_first>{YEAR}\D\d{{1,2}}\D\d{{1,2}}|(?:19|20)\d\d(?:0[1-9]|1[0-2])\d\d)"
+    rf"|\d{{1,2}}\D\d{{1,2}}\D{YEAR})(?!\d)"
+)
+
+
 def daysbetween(d1, d2):
     # earlier date goes first to return positive number
     try:
@@ -44,15 +51,18 @@ def parentdirname(pathstr, levels=1):
 
 def analyse_date(date_input):
     # checks if string is a date and if so returns it in standard format
+    numeric = NUMERIC_DATE.search(date_input)
+    # datefinder's "day" order would also swap the day and month of 2024-03-04.
+    first = "month" if numeric and numeric["year_first"] else "day"
     try:
         # noinspection PyTypeChecker
-        date_as_list = list(datefinder.find_dates(date_input, base_date=datetime(2000, 1, 1)))
+        date_as_list = list(datefinder.find_dates(date_input, base_date=datetime(2000, 1, 1), first=first))
         if len(date_as_list) != 1:
             # Found zero or multiple dates
             return False
         out_check_a = date_as_list[0]
         # noinspection PyTypeChecker
-        out_check_b = list(datefinder.find_dates(date_input, base_date=datetime(2001, 2, 2)))[0]
+        out_check_b = list(datefinder.find_dates(date_input, base_date=datetime(2001, 2, 2), first=first))[0]
         if (out_check_a.year != out_check_b.year) or (out_check_a.month != out_check_b.month):
             return False
         else:

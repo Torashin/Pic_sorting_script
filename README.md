@@ -32,7 +32,7 @@ Run every command below from the repository root. Reports and the cache are writ
 
 Choose a source folder, a destination folder and the options, then press *Go!*.
 
-The sorter reads up to four dates for each file: its metadata, the file date, the file name and the folder name. It uses the metadata or file date when it agrees with another one. If the dates disagree too much, it does not guess.
+The sorter reads up to four dates for each file: its metadata, the file date, the file name and the folder name. It uses the metadata or file date when it agrees with another one. If the dates disagree too much, it does not guess. A name like `03-04-1994` is read day first, as 3 April.
 
 | Destination folder | What goes there |
 |---|---|
@@ -143,6 +143,8 @@ Apart from that file and the task notes in `task_list/`, the two branches have t
 
 - 2026-12-22: `private` is never pushed to GitHub. `master` follows it without the personal files.
 - 2026-12-22: Heavy scans leave one processor core free.
+- 2026-12-22: Numeric dates in file and folder names are read day first, unless the year comes first.
+- 2026-12-22: The rules for which leftover stretches are listed for cutting stay as they are.
 
 ## License
 

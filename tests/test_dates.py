@@ -4,7 +4,7 @@ import unittest
 from types import SimpleNamespace
 
 from photo_helpers import TempFolderTest
-from photos.dates import datelogic, parentdirname
+from photos.dates import analyse_date, datelogic, parentdirname
 
 FILE_DATE = "2024-03-01 10-00-00"
 TAKEN = "2024-02-01 10-00-00"
@@ -28,6 +28,18 @@ class FileDatePriorityTest(TempFolderTest):
     def test_metadata_date_is_used_when_the_file_date_is_outside_the_known_year(self):
         fileobj = undated_name(file_date="2025-01-01 10-00-00", known_year=2024)
         self.assertEqual(self.choose(fileobj, True), TAKEN)
+
+
+class DayFirstTest(unittest.TestCase):
+    def test_numbers_are_read_day_first_unless_the_year_leads(self):
+        for name, expected in (
+            ("03-04-1994", "1994-04-03"), ("03.04.94", "1994-04-03"),
+            ("25-12-1994", "1994-12-25"), ("12-25-1994", "1994-12-25"), ("3 April 1994", "1994-04-03"),
+            ("1994-03-04", "1994-03-04"), ("2024 03 04", "2024-03-04"), ("2024-3-4 (2)", "2024-03-04"),
+            ("94-03-04", "1994-03-04"), ("IMG-20210304-WA0000", "2021-03-04"),
+        ):
+            with self.subTest(name):
+                self.assertEqual(analyse_date(name), f"{expected} 00-00-00")
 
 
 class FolderNameTest(unittest.TestCase):
